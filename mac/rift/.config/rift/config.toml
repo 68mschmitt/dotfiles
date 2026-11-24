@@ -39,6 +39,19 @@ right = 20
 horizontal = 20
 vertical = 20
 
+# Overview (niri-style, Hyprland's SUPER+A; bound to Cmd+Ctrl+A since Cmd+A is
+# Select All): all workspaces with their windows; click or Enter to jump. Toggling `enabled` needs
+# `rift service restart` (hot reload doesn't pick it up).
+[settings.ui.mission_control]
+enabled = true
+activate_on_hotkey_release = false   # stay open until click / Enter
+show_empty_workspaces = true         # empty workspaces are drop targets too
+# Live window thumbnails need Screen Recording permission for Rift.app
+# (System Settings > Privacy & Security > Screen & System Audio Recording, then
+# restart Rift). Without it Rift silently refuses to open the overview - it
+# asks for permission only once - so set this to false on a Mac without it.
+window_previews = true
+
 # Mouse: hold Cmd+Ctrl and drag a window. Drop on a window's center = swap,
 # drop near an edge = insert on that side (how you build corners).
 # (default modifier is fn, which the ZMK board doesn't send)
@@ -84,6 +97,9 @@ workspace_rules = []
 
 # Flip the split of the focused window (side-by-side <-> stacked)
 "Meta + Slash" = "toggle_orientation"
+
+# Overview of every workspace (see [settings.ui.mission_control])
+"Meta + Ctrl + A" = "show_mission_control_all"
 
 # Move window to the monitor in that direction (keeps focus on it)
 "Meta + Ctrl + Shift + Left"  = { move_window_to_display = { selector = "left" } }

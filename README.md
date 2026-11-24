@@ -139,6 +139,7 @@ Replaces the old yabai + skhd setup. Nothing here needs SIP disabled.
 | `cmd + ctrl + arrows` | Move window in the tree |
 | `cmd + ctrl + drag` | Mouse move (drop on center = swap, edge = insert) |
 | `cmd + /` | Flip split orientation |
+| `cmd + ctrl + a` | Overview of all workspaces (click / Enter to jump); live previews need Screen Recording for `Rift.app` |
 | `cmd + shift + arrows` | Resize: the edge moves in the arrow's direction (`resize.sh`) |
 | `cmd + shift + e` / `space` | Balance / toggle float |
 | `cmd + 1-9` | Switch to workspace |
