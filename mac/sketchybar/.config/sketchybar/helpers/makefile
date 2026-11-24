@@ -1,4 +1,6 @@
-# Builds the SketchyBar helper binaries into bin/ (git-ignored).
+# Builds the SketchyBar helper binaries into bin/. bin/ is committed to the
+# dotfiles repo, so the bar works without the Xcode command line tools; it also
+# holds sketchybar-events / sketchybar-notifications (built by their install.sh).
 #   make -C ~/.config/sketchybar/helpers
 BIN := bin
 EP  := event_providers
@@ -28,7 +30,7 @@ $(BIN)/bar_notify: barsd/bar_notify.c barsd/mach.h | $(BIN)
 $(BIN)/bar_display: bar_display.swift | $(BIN)
 	swiftc -O $< -o $@ -F /System/Library/PrivateFrameworks -framework SkyLight
 
-clean:
-	rm -rf $(BIN)
+clean:   # only this makefile's targets, not the install.sh-built agents
+	rm -f $(PROVIDERS) $(BIN)/bar_display $(BIN)/barsd $(BIN)/bar_notify
 
 .PHONY: all clean

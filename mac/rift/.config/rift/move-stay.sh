@@ -5,8 +5,10 @@
 export PATH=/opt/homebrew/bin:$PATH
 [[ "$1" =~ ^[0-9]+$ ]] || { echo "usage: $0 <workspace 0-8>" >&2; exit 1; }
 DIR="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-HOLD="$HOME/.local/bin/rift-cursor-hold"
-if [ ! -x "$HOLD" ] || [ "$DIR/cursor-hold.swift" -nt "$HOLD" ]; then
+# Committed to the dotfiles repo; rebuilt in place when the source is newer
+# and the Xcode command line tools are installed.
+HOLD="$DIR/bin/rift-cursor-hold"
+if [ ! -x "$HOLD" ] || { [ "$DIR/cursor-hold.swift" -nt "$HOLD" ] && xcode-select -p >/dev/null 2>&1; }; then
   mkdir -p "$(dirname "$HOLD")"
   swiftc -O "$DIR/cursor-hold.swift" -o "$HOLD" || exit 1
 fi

@@ -7,13 +7,20 @@
 # Rebuilding changes the binary's signature, so macOS may need the grant again.
 set -euo pipefail
 DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-BIN="$HOME/.local/bin/sketchybar-notifications"
+OUT="$DIR/../bin/sketchybar-notifications"        # committed to the dotfiles repo
+BIN="$HOME/.local/bin/sketchybar-notifications"   # the copy the LaunchAgent runs (Full Disk Access is on this path)
 LABEL=local.sketchybar-notifications
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
-mkdir -p "$(dirname "$BIN")" "$(dirname "$PLIST")"
-swiftc -O -swift-version 5 "$DIR/main.swift" -o "$BIN"
-codesign -f -s - -i "$LABEL" "$BIN" 2>/dev/null
+mkdir -p "$(dirname "$OUT")" "$(dirname "$BIN")" "$(dirname "$PLIST")"
+if xcode-select -p >/dev/null 2>&1; then
+  swiftc -O -swift-version 5 "$DIR/main.swift" -o "$OUT"
+  codesign -f -s - -i "$LABEL" "$OUT" 2>/dev/null
+else
+  echo "no Xcode command line tools: installing the committed $OUT" >&2
+fi
+# Copy to a new file and rename, so the running binary is never rewritten in place
+cp "$OUT" "$BIN.new" && mv -f "$BIN.new" "$BIN"
 
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>

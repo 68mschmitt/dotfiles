@@ -7,7 +7,8 @@
 # macOS may ask again after edits to main.swift.
 set -euo pipefail
 DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-BIN="$HOME/.local/bin/sketchybar-events"
+OUT="$DIR/../bin/sketchybar-events"        # committed to the dotfiles repo
+BIN="$HOME/.local/bin/sketchybar-events"   # the copy the LaunchAgent runs (Calendar grant is on this path)
 LABEL=local.sketchybar-events
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 INFO="$(mktemp -t sbevents-info).plist"
@@ -28,10 +29,16 @@ cat > "$INFO" <<PL
 </plist>
 PL
 
-mkdir -p "$(dirname "$BIN")" "$(dirname "$PLIST")"
-swiftc -O -swift-version 5 "$DIR/main.swift" -o "$BIN" \
-  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$INFO"
-codesign -f -s - -i "$LABEL" "$BIN" 2>/dev/null
+mkdir -p "$(dirname "$OUT")" "$(dirname "$BIN")" "$(dirname "$PLIST")"
+if xcode-select -p >/dev/null 2>&1; then
+  swiftc -O -swift-version 5 "$DIR/main.swift" -o "$OUT" \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$INFO"
+  codesign -f -s - -i "$LABEL" "$OUT" 2>/dev/null
+else
+  echo "no Xcode command line tools: installing the committed $OUT" >&2
+fi
+# Copy to a new file and rename, so the running binary is never rewritten in place
+cp "$OUT" "$BIN.new" && mv -f "$BIN.new" "$BIN"
 
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>

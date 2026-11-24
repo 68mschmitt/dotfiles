@@ -233,6 +233,14 @@ and register the login agent with:
 ~/.config/dim-unfocused/install.sh            # --alpha 0.15 --radius 16 --padding 8
 ```
 
+**Built binaries are committed** (arm64): `sketchybar/helpers/bin/` (also holds
+`sketchybar-events` and `sketchybar-notifications`), `dim-unfocused/bin/` and
+`rift/bin/rift-cursor-hold`. The makefile, the `install.sh` scripts and
+`move-stay.sh` rebuild them in place when the Xcode command line tools are
+installed; without them, the committed copies are used. The LaunchAgents run
+copies in `~/.local/bin`, so the Calendar / Full Disk Access grants stay on a
+fixed path.
+
 **One-time setup on a new Mac** (Homebrew packages aren't managed by this repo):
 ```bash
 brew install acsandmann/tap/rift jq

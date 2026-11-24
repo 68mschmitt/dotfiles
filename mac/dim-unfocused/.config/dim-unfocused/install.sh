@@ -14,13 +14,21 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-SRC="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/main.swift"
-BIN="$HOME/.local/bin/dim-unfocused"
+DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$DIR/main.swift"
+OUT="$DIR/bin/dim-unfocused"           # committed to the dotfiles repo
+BIN="$HOME/.local/bin/dim-unfocused"   # the copy the LaunchAgent runs
 LABEL=local.dim-unfocused
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
-mkdir -p "$(dirname "$BIN")" "$(dirname "$PLIST")"
-swiftc -O -swift-version 5 "$SRC" -o "$BIN"
+mkdir -p "$(dirname "$OUT")" "$(dirname "$BIN")" "$(dirname "$PLIST")"
+if xcode-select -p >/dev/null 2>&1; then
+  swiftc -O -swift-version 5 "$SRC" -o "$OUT"
+else
+  echo "no Xcode command line tools: installing the committed $OUT" >&2
+fi
+# Copy to a new file and rename, so the running binary is never rewritten in place
+cp "$OUT" "$BIN.new" && mv -f "$BIN.new" "$BIN"
 
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
