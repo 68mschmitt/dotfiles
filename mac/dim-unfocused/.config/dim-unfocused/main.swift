@@ -85,11 +85,24 @@ final class Overlay {
     }
 }
 
+// Display reconfiguration (plugging in a monitor): macOS and the window manager
+// move every window for 10-30s. Scanning the window list at 60 Hz meanwhile only
+// adds WindowServer load and draws stale shapes, so the overlays are hidden
+// and polling stops from the first "begin" callback until the screens have
+// been quiet for a moment; then they are rebuilt once.
+let displayCallback: CGDisplayReconfigurationCallBack = { _, flags, _ in
+    DispatchQueue.main.async {
+        if flags.contains(.beginConfigurationFlag) { controller.pause() } else { controller.screensChanged() }
+    }
+}
+
 final class Controller {
     var overlays: [Overlay] = []
     var last = Scene()
     var lastChange = Date.distantPast
     var timer: Timer?
+    var paused = false
+    var rebuildWork: DispatchWorkItem?
 
     func start() {
         let nc = NSWorkspace.shared.notificationCenter
@@ -99,15 +112,36 @@ final class Controller {
             }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.rebuild()
+            self?.screensChanged()
         }
+        CGDisplayRegisterReconfigurationCallback(displayCallback, nil)
         rebuild()
     }
 
+    func pause() {
+        if !paused {
+            paused = true
+            timer?.invalidate(); timer = nil
+            overlays.forEach { $0.window.orderOut(nil) }
+        }
+        screensChanged(quiet: 10)   // failsafe if no "done" callback follows
+    }
+
+    // Debounced: one rebuild after the burst of reconfiguration callbacks.
+    func screensChanged(quiet: Double = 1.0) {
+        rebuildWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.rebuild() }
+        rebuildWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + quiet, execute: work)
+    }
+
     func rebuild() {
-        overlays.forEach { $0.window.orderOut(nil) }
+        rebuildWork?.cancel(); rebuildWork = nil
+        paused = false
+        overlays.forEach { $0.window.orderOut(nil); $0.window.close() }
         overlays = NSScreen.screens.map(Overlay.init)
         last = Scene(dimmed: [], focused: .zero)   // force a redraw
+        lastChange = Date()
         tick()
     }
 
@@ -139,6 +173,7 @@ final class Controller {
 
     func tick() {
         timer?.invalidate()
+        guard !paused else { return }
         let s = scene()
         if s != last {
             last = s
