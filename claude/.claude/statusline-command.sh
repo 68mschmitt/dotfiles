@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Claude Code status line - styled after Oh My Zsh "robbyrussell" theme
-# Format: <arrow+cwd (robbyrussell style)> <git branch/status> | <model> | <context>
+# Format: <arrow+cwd (robbyrussell style)> <git branch/status> | <model> (<effort>) | <context>
 
 input=$(cat)
 
 cwd=$(echo "$input" | jq -r '.workspace.current_dir // .cwd')
 model=$(echo "$input" | jq -r '.model.display_name // empty')
+effort=$(echo "$input" | jq -r '.effort.level // empty')
 used_pct=$(echo "$input" | jq -r '.context_window.used_percentage // empty')
 used_tokens=$(echo "$input" | jq -r '(.context_window.total_input_tokens // 0) + (.context_window.total_output_tokens // 0)')
 window_size=$(echo "$input" | jq -r '.context_window.context_window_size // empty')
@@ -53,6 +54,9 @@ fi
 model_segment=""
 if [ -n "$model" ]; then
   model_segment=$(printf " %s|%s %s%s%s" "$DIM" "$RESET" "$YELLOW" "$model" "$RESET")
+  if [ -n "$effort" ]; then
+    model_segment+=$(printf " %s(%s)%s" "$DIM" "$effort" "$RESET")
+  fi
 fi
 
 # --- context usage: <used>/<total> (<pct>%) e.g. 100K/1M (10%) ---
