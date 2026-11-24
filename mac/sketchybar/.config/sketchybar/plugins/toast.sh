@@ -33,9 +33,7 @@ post() { # app title body click [icon-app]
       printf '\t%s\t%s\tr\n' "$title" "$click"
       [ -n "$body" ] && printf '%s\n' "$body" | wrap | while IFS= read -r l; do printf '\t%s\t%s\tm\n' "$l" "$click"; done
       [ -n "$click" ] && printf '󰏌\tOpen\t%s\ta\n' "$click"
-    } | SENDER=post fill_popup toast 10 keep
-    mkdir -p "$STATE_DIR"; echo toast > "$POPUP_STATE"
-    sketchybar --set toast popup.drawing=on
+    } | SENDER=post fill_popup toast 10 on
   fi
   "$BAR_NOTIFY" arm ITEM=toast DELAY=$SHOW
 }

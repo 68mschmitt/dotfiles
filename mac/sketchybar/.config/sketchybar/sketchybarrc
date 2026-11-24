@@ -75,20 +75,13 @@ route() { printf '%s\t%s\t%s\n' "$1" "${2:+$PLUGIN_DIR/$2}" "$3" >> "$STATE/rout
 pkill -x barsd 2>/dev/null
 make -s -C "$CONFIG_DIR/helpers" >/dev/null 2>&1
 
-# add_rows <parent> <count>: hidden popup rows <parent>.row.N, filled by lib.sh fill_popup
-# (one sketchybar call per popup; optional 3rd arg = extra row properties)
-add_rows() {
-  local rows=()
-  for ((r = 1; r <= $2; r++)); do
-    rows+=(--add item "$1.row.$r" popup."$1"
-           --set "$1.row.$r" drawing=off icon.font="Hack Nerd Font:Bold:14.0"
-                 label.font="Hack Nerd Font:Regular:13.0" icon.padding_left=10
-                 label.padding_right=12 background.height=24 scroll_texts=off $3
-           --subscribe "$1.row.$r" "${hover[@]}")
-    route "$1.row.$r"
-  done
-  sketchybar "${rows[@]}"
-}
+# add_rows <parent> <count> [extra row properties]: register <parent>'s popup
+# rows. They are created only while the popup is open (lib.sh fill_popup) and
+# removed when it closes: SketchyBar keeps one window per item per display, so
+# pre-built hidden rows cost ~360 extra windows that every monitor change and
+# reload had to rebuild.
+: > "$STATE/rows.tsv"
+add_rows() { printf '%s\t%s\n' "$1" "$3" >> "$STATE/rows.tsv"; }
 
 ##### Left: workspaces #####
 # Rift virtual workspaces (global numbering: 1-3 built-in, 4-6 / 7-9 externals
@@ -205,7 +198,7 @@ sketchybar --add item battery right \
            --set battery "${MAIN[@]}" update_freq=120 label.padding_right=10 \
            --subscribe battery system_woke power_source_change "${popup_owner[@]}" \
            --add item volume right \
-           --set volume "${MAIN[@]}" \
+           --set volume "${MAIN[@]}" updates=when_shown \
            --subscribe volume volume_change mouse.scrolled "${popup_owner[@]}" \
            --add item network right \
            --set network "${MAIN[@]}" icon=󰈀 label="↓  0B ↑  0B" label.font="Hack Nerd Font:Bold:12.0" \
@@ -315,5 +308,6 @@ sketchybar --update
 # Long-running feeds (restarted on every reload)
 pkill -f "$PLUGIN_DIR/media_stream.sh" 2>/dev/null
 pkill -f "media-control stream" 2>/dev/null
+pkill -f "mediaremote-adapter.pl.* stream" 2>/dev/null   # media-control's worker (survived reloads)
 nohup "$PLUGIN_DIR/media_stream.sh" >/dev/null 2>&1 &
 launchctl kickstart -k "gui/$(id -u)/local.sketchybar-events" >/dev/null 2>&1 &

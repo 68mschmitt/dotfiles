@@ -28,10 +28,17 @@ BAR_NOTIFY="$HOME/.config/sketchybar/helpers/bin/bar_notify"
 
 popup_current() { cat "$POPUP_STATE" 2>/dev/null; }
 
+# Popup rows only exist while their popup is open (fill_popup adds them,
+# closing removes them): SketchyBar keeps one window per item per display, so
+# ~180 idle rows meant ~360 extra windows to rebuild on every monitor change.
+popup_hide() { # item: close its popup and drop its rows
+  sketchybar --set "$1" popup.drawing=off --remove "/^${1//./\\.}\\.row\\./" 2>/dev/null
+}
+
 popup_close() { # [item]  (default: whichever is open)
   local item="${1:-$(popup_current)}"
   [ -n "$item" ] || return 0
-  sketchybar --set "$item" popup.drawing=off 2>/dev/null
+  popup_hide "$item"
   [ "$(popup_current)" = "$item" ] && rm -f "$POPUP_STATE"
 }
 
@@ -62,7 +69,7 @@ popup_activate_display() {
 
 popup_open() { # item
   local item="$1" prev; prev="$(popup_current)"
-  [ -n "$prev" ] && [ "$prev" != "$item" ] && sketchybar --set "$prev" popup.drawing=off
+  [ -n "$prev" ] && [ "$prev" != "$item" ] && popup_hide "$prev"
   popup_cancel
   case "$SENDER" in mouse.clicked) popup_activate_display ;; esac
   mkdir -p "$STATE_DIR"; echo "$item" > "$POPUP_STATE"
@@ -82,8 +89,14 @@ popup_toggle() { # item
 # style: h header | s section | r row (default) | m muted | a action |
 #        g/y/x green/yellow/red status. A click starting with "+" keeps the
 # popup open (e.g. to watch a toggle take effect); otherwise it closes.
-# Modes: toggle | on | keep (refresh rows only, popup state untouched). Unused rows are hidden, then the popup
-# is shown (mode: toggle | on | keep = refresh contents only).
+# Modes: toggle (close if open, else fill + open) | on (fill + open) |
+#        keep (refresh the rows of an open popup; no-op when it is closed).
+# Rows are created on demand (template below + the parent's extra properties
+# from sketchybarrc's add_rows, in $STATE_DIR/rows.tsv) and removed again
+# when the popup closes.
+ROW_PROPS=(drawing=on icon.font="Hack Nerd Font:Bold:14.0" label.font="Hack Nerd Font:Regular:13.0"
+           icon.padding_left=10 label.padding_right=12 background.height=24 scroll_texts=off
+           mach_helper=git.felix.barsd)
 row_style() { # sets STYLE=(...) for a style letter
   local f="Hack Nerd Font" ic=$WHITE lc=$WHITE font=Regular size=13.0
   case "$1" in
@@ -98,26 +111,40 @@ row_style() { # sets STYLE=(...) for a style letter
   STYLE=(icon.color="$ic" label.color="$lc" label.font="$f:$font:$size")
 }
 
+row_extra() { # parent -> extra row properties registered by add_rows
+  local p e
+  while IFS=$'\t' read -r p e; do [ "$p" = "$1" ] && { printf '%s' "$e"; return; }; done < "$STATE_DIR/rows.tsv" 2>/dev/null
+}
+
 fill_popup() {
-  local parent="$1" max="$2" mode="${3:-toggle}" i=0 args=() line rest rest2 icon label click cs style tab=$'\t'
+  local parent="$1" max="$2" mode="${3:-toggle}" i=0 j args=() line rest rest2 icon label click cs style tab=$'\t'
+  local drawing have extra row
+  IFS=$'\t' read -r drawing have <<< "$(sketchybar --query "$parent" 2>/dev/null | jq -r --arg p "$parent.row." \
+    '[.popup.drawing, ([.popup.items[]? | select(startswith($p))] | length)] | @tsv')"
+  if { [ "$mode" = toggle ] && [ "$drawing" = on ] && [ "$(popup_current)" = "$parent" ]; } ||
+     { [ "$mode" = keep ] && [ "$drawing" != on ]; }; then
+    cat > /dev/null   # let the producer finish
+    [ "$mode" = toggle ] && popup_close "$parent"
+    return 0
+  fi
+  have=${have:-0}; extra="$(row_extra "$parent")"
   while IFS= read -r line; do
     # split by hand: `read` with IFS=tab would collapse empty fields
     icon="${line%%"$tab"*}"; rest="${line#*"$tab"}"; [ "$rest" = "$line" ] && rest=""
     label="${rest%%"$tab"*}"; rest2="${rest#*"$tab"}"; [ "$rest2" = "$rest" ] && rest2=""
     click="${rest2%%"$tab"*}"; style="${rest2#*"$tab"}"; [ "$style" = "$rest2" ] && style=r
-    i=$((i + 1)); [ $i -gt "$max" ] && break
+    i=$((i + 1)); [ $i -gt "$max" ] && { i=$max; break; }
+    row="$parent.row.$i"
+    [ $i -gt "$have" ] && args+=(--add item "$row" popup."$parent" --set "$row" "${ROW_PROPS[@]}" $extra
+                                 --subscribe "$row" mouse.entered mouse.exited)
     row_style "$style"
     if [ "${click:0:1}" = "+" ]; then cs="${click:1}"
     else cs="${click:+$click; }$HOME/.config/sketchybar/plugins/popup.sh close $parent"; fi
-    args+=(--set "$parent.row.$i" drawing=on icon="$icon" label="$label" "${STYLE[@]}"
-           click_script="$cs")
+    args+=(--set "$row" icon="$icon" label="$label" "${STYLE[@]}" click_script="$cs")
   done
-  for ((j = i + 1; j <= max; j++)); do args+=(--set "$parent.row.$j" drawing=off); done
-  sketchybar "${args[@]}"
-  case "$mode" in
-    on) popup_open "$parent" ;;
-    toggle) popup_toggle "$parent" ;;
-  esac
+  for ((j = i + 1; j <= have; j++)); do args+=(--remove "$parent.row.$j"); done
+  [ ${#args[@]} -gt 0 ] && sketchybar "${args[@]}"
+  case "$mode" in on|toggle) popup_open "$parent" ;; esac
 }
 
 # meter <percent> [width]: text progress bar, e.g. "▰▰▰▱▱▱▱▱▱▱"

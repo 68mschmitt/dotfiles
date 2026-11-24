@@ -39,7 +39,9 @@ func sb(_ args: [String]) {
     }
 }
 
-func run(_ path: String, _ args: [String]) -> String {
+// timeout: kill the child after that many seconds (rift-cli can hang while
+// Rift reconciles a display change) and return whatever it printed.
+func run(_ path: String, _ args: [String], timeout: Double = 0) -> String {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: path)
     p.arguments = args
@@ -47,6 +49,9 @@ func run(_ path: String, _ args: [String]) -> String {
     p.standardOutput = pipe
     p.standardError = FileHandle.nullDevice
     do { try p.run() } catch { return "" }
+    if timeout > 0 {
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if p.isRunning { p.terminate() } }
+    }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     return String(decoding: data, as: UTF8.self)
@@ -149,13 +154,17 @@ var popupTimer: DispatchWorkItem?
 func popupOpen() -> String {
     (readFile("\(stateDir)/popup_open") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 }
+func removeRows(_ item: String) -> [String] {
+    item == "media" ? [] : ["--remove", "/^\(item.replacingOccurrences(of: ".", with: "\\."))\\.row\\./"]
+}
 func cancelPopupTimer() { popupTimer?.cancel(); popupTimer = nil }
 func armPopup(_ item: String, after delay: Double) {
     cancelPopupTimer()
     let work = DispatchWorkItem {
         let open = popupOpen() == item
         guard open || item == "toast" else { return }
-        var cmd = open ? ["--set", item, "popup.drawing=off"] : []
+        // rows only exist while a popup is open (lib.sh fill_popup)
+        var cmd = open ? ["--set", item, "popup.drawing=off"] + removeRows(item) : []
         if item == "toast" { cmd += anim() + ["--set", "toast", "drawing=off"] }   // pill goes too
         sb(cmd)
         if open { try? FileManager.default.removeItem(atPath: "\(stateDir)/popup_open") }
@@ -263,22 +272,66 @@ func refreshDisplays() {
     if !m.isEmpty { displayIds = m }
 }
 
+// Display change: plugging in a monitor makes macOS + Rift reconcile every
+// window (10-30s). Meanwhile rift_state shows "displays…" and we poll Rift
+// until it reports the same display set as SkyLight twice in a row (or a few
+// stable reads, e.g. while mirroring), then re-sync workspaces and badges.
+var settling = false, settleKey = "", settleStable = 0
+var settleDeadline = Date(), settleTimer: Timer?, settleBusy = false
+func beginSettle() {
+    settleStable = 0; settleKey = ""; settleDeadline = Date() + 45
+    if !settling {
+        settling = true
+        sb(["--set", "rift_state", "icon=󰍺", "icon.color=\(c("ORANGE"))", "label=displays…", "label.color=\(c("ORANGE"))"])
+    }
+    if settleTimer == nil {
+        settleTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in settleTick() }
+    }
+}
+func settleTick() {
+    guard !settleBusy else { return }
+    if Date() > settleDeadline { endSettle(); return }
+    settleBusy = true
+    DispatchQueue.global().async {
+        let out = run(riftCli, ["query", "displays"], timeout: 3)
+        let ds = (try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]]) ?? []
+        let rift = ds.compactMap { ($0["uuid"] as? String)?.uppercased() }.sorted()
+        let key = ds.map { "\($0["uuid"] ?? "")@\(($0["frame"] as? [String: Any])?.description ?? "")" }.sorted().joined(separator: "|")
+        DispatchQueue.main.async {
+            settleBusy = false
+            guard settling, !rift.isEmpty else { return }
+            refreshDisplays()
+            settleStable = key == settleKey ? settleStable + 1 : 0
+            settleKey = key
+            if (settleStable >= 1 && rift == displayIds.keys.sorted()) || settleStable >= 4 { endSettle() }
+        }
+    }
+}
+func endSettle() {
+    settling = false
+    settleTimer?.invalidate(); settleTimer = nil
+    refreshDisplays(); scheduleRift(); updateBadges(force: true)
+}
+
 let riftQueue = DispatchQueue(label: "rift")
-var riftPending = false, riftRunning = false
+var riftPending = false, riftRunning = false, lastRiftRender = Date.distantPast
 func scheduleRift() {
     riftPending = true
     guard !riftRunning else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { renderRift() }
+    // While displays settle Rift is busy reconciling and every window churns:
+    // query it at most once a second instead of after every event.
+    let wait = settling ? max(0.02, 1 - Date().timeIntervalSince(lastRiftRender)) : 0.02
+    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { renderRift() }
 }
 func renderRift() {
     guard riftPending, !riftRunning else { return }
-    riftPending = false; riftRunning = true
+    riftPending = false; riftRunning = true; lastRiftRender = Date()
     riftQueue.async {
         // both queries in parallel (~20ms instead of ~40ms)
         var wsOut = "", modeOut = ""
         let group = DispatchGroup()
-        DispatchQueue.global().async(group: group) { wsOut = run(riftCli, ["query", "workspaces"]) }
-        DispatchQueue.global().async(group: group) { modeOut = run(riftCli, ["query", "binding-mode"]) }
+        DispatchQueue.global().async(group: group) { wsOut = run(riftCli, ["query", "workspaces"], timeout: 5) }
+        DispatchQueue.global().async(group: group) { modeOut = run(riftCli, ["query", "binding-mode"], timeout: 5) }
         group.wait()
         let mode = modeOut.trimmingCharacters(in: CharacterSet(charactersIn: "\"\n "))
         DispatchQueue.main.async {
@@ -287,7 +340,7 @@ func renderRift() {
                 applyRift(ws, mode)
             }
             riftRunning = false
-            if riftPending { renderRift() }
+            if riftPending { scheduleRift() }
         }
     }
 }
@@ -332,6 +385,7 @@ func applyRift(_ ws: [[String: Any]], _ mode: String) {
     var slabel = layout, scol = c("WHITE")
     if floating { sicon = "󰖲"; slabel = "float" }
     if !mode.isEmpty && mode != "default" { slabel = mode; scol = c("ORANGE") }
+    if settling { sicon = "󰍺"; slabel = "displays…"; scol = c("ORANGE") }
     cmd += ["--set", "rift_state", "icon=\(sicon)", "icon.color=\(scol)", "label=\(slabel)", "label.color=\(scol)"]
     sb(cmd)
 }
@@ -380,7 +434,7 @@ func dispatch(_ env: [String: String]) {
     case "front_app_switched" where name == "front_app":
         frontApp(env["INFO"] ?? "")
     case "display_change" where name == "barsd.events":
-        refreshDisplays(); scheduleRift()
+        refreshDisplays(); beginSettle(); scheduleRift()
     case "system_woke" where name == "barsd.events":
         updateClock(); updateBadges(force: true); scheduleRift()
     case "forced" where name == "barsd.events":
