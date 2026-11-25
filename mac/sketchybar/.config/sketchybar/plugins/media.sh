@@ -1,20 +1,23 @@
 #!/bin/bash
-# media item: left click = mini-player popup (artwork, track, prev/play/next,
-# position), right click = play/pause. Scroll = output volume, handled in barsd.
+# media item: left click = mini-player popup (artwork, track + seek bar,
+# prev/play/next, position), right click = play/pause. Scroll = output volume,
+# handled in barsd. While the popup is open barsd ticks media.time/media.seek
+# (`bar_notify media`); clicking the seek bar jumps there.
 source "$HOME/.config/sketchybar/plugins/lib.sh"
-handle_hover && exit 0
-fmt() { local s=${1%%.*}; [ -z "$s" ] && s=0; printf '%d:%02d' $((s / 60)) $((s % 60)); }
-case "$SENDER" in
-  mouse.clicked)
+[ "$SENDER" = mouse.clicked ] || exit 0
+case "$NAME" in
+  media)
     if [ "$BUTTON" = right ]; then media-control toggle-play-pause; exit 0; fi
-    IFS=$'\x1f' read -r title artist album playing bundle elapsed duration stamp < "$STATE_DIR/media" 2>/dev/null
-    # current position = elapsed at $stamp + time since, while playing
-    pos=${elapsed%%.*}
-    if [ "$playing" = true ] && [ -n "$stamp" ]; then
-      t0=$(date -j -u -f '%Y-%m-%dT%H:%M:%S' "${stamp%%.*}" +%s 2>/dev/null)
-      [ -n "$t0" ] && pos=$(( ${pos:-0} + $(date +%s) - t0 ))
-    fi
-    time=""; [ "${duration%%.*}" -gt 0 ] 2>/dev/null && time="$(fmt "$pos") / $(fmt "$duration")"
-    sketchybar --set media.time label="$time" drawing=$([ -n "$time" ] && echo on || echo off)
-    popup_toggle "$NAME" ;;
+    "$BAR_NOTIFY" media                  # position is current before the popup shows
+    popup_toggle "$NAME"
+    [ "$(popup_current)" = media ] && "$BAR_NOTIFY" media ;;   # now open: start the ticker
+  media.seek)
+    [ -f "$STATE_DIR/media" ] && [ -n "$PERCENTAGE" ] || exit 0
+    IFS=$'\x1f' read -r _ _ _ _ _ _ duration _ < "$STATE_DIR/media"
+    d=${duration%%.*} p=${PERCENTAGE%%.*}
+    [ "${d:-0}" -gt 0 ] 2>/dev/null || exit 0
+    pos=$(( d * p / 100 ))
+    media-control seek "$pos"
+    "$BAR_NOTIFY" media SEEK="$pos" ;;   # hold the new position until the stream reports it
 esac
+exit 0

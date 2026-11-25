@@ -8,6 +8,7 @@
 //   - Dock badge bubbles (Accessibility, in-process, power-aware interval)
 //   - volume scroll (over volume and media) and volume_change, via CoreAudio
 //     in-process (../audio/Audio.swift)
+//   - media popup position + seek bar ticker, paused-media auto-hide
 //   - everything else (clicks, rare events) is dispatched to the item's plugin
 //     script from ~/.cache/sketchybar/routes.tsv, with the same env vars
 //     SketchyBar would pass.
@@ -197,6 +198,7 @@ func updateClock() {
     let now = Date()
     sb(["--set", "clock", "label=\(timeFmt.string(from: now))", "--set", "date", "label=\(dateFmt.string(from: now))"])
     keepAwakeTick()
+    mediaIdleCheck()
 }
 func scheduleClock() {
     let now = Date().timeIntervalSince1970
@@ -282,6 +284,94 @@ func flushVolume() {
 }
 func volumeChanged() {
     audioQueue.async { let s = readVolume(); DispatchQueue.main.async { renderVolume(s) } }
+}
+
+// MARK: - Media
+
+// plugins/media_stream.sh writes `media`: title artist album playing bundle
+// elapsed duration timestamp, separated by \x1f (timestamp = when elapsed was
+// sampled, ISO UTC). `bar_notify media` (media.sh, around opening the popup)
+// renders media.time and the media.seek bar, then ticks once per second of
+// playback (every 5 s in Low Power Mode) while `popup_open` says media; the
+// ticker stops itself once the popup is closed. SEEK=<s> (a click on the seek
+// bar) holds that position until the stream reports the jump, so a tick in
+// between doesn't snap the knob back. The minute timer hides the island after
+// 10 min paused; media_stream.sh shows it again on the next stream event.
+struct MediaState { var title = "", playing = false, elapsed = 0.0, duration = 0.0, stamp: Date? }
+let isoFrac: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
+}()
+let isoPlain = ISO8601DateFormatter()
+let mediaPath = "\(stateDir)/media"
+func mediaMtime() -> Double {
+    var st = stat()
+    return stat(mediaPath, &st) == 0 ? Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9 : 0
+}
+func readMedia() -> MediaState? {
+    guard let s = readFile(mediaPath) else { return nil }
+    let f = s.trimmingCharacters(in: .newlines).split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
+    guard f.count >= 8 else { return nil }
+    return MediaState(title: f[0], playing: f[3] == "true", elapsed: Double(f[5]) ?? 0, duration: Double(f[6]) ?? 0,
+                      stamp: isoFrac.date(from: f[7]) ?? isoPlain.date(from: f[7]))
+}
+func clockStr(_ t: Double) -> String {
+    let s = Int(t)
+    return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+}
+var mediaGen = 0                                   // bumps on every start; stale ticks drop out
+var mediaShown = "", mediaStacked: Bool?           // last sent; skips no-op sends
+var seekHold: (pos: Double, at: Date, mtime: Double)?
+func startMediaTicker(seek: Double?) {
+    if let p = seek { seekHold = (p, Date(), mediaMtime()) }
+    mediaGen += 1
+    mediaTick(mediaGen, first: true)
+}
+func mediaTick(_ gen: Int, first: Bool = false) {
+    guard gen == mediaGen, let m = readMedia() else { return }
+    let open = popupOpen() == "media"
+    if !open && !first { if debug { log("media ticker stopped") }; return }
+    var pos = m.elapsed, now = Date()
+    if m.playing, let t = m.stamp { pos += now.timeIntervalSince(t) }
+    if let h = seekHold {
+        if h.mtime == mediaMtime() && now.timeIntervalSince(h.at) < 5 {
+            pos = h.pos + (m.playing ? now.timeIntervalSince(h.at) : 0)
+        } else { seekHold = nil }
+    }
+    let hasDur = m.duration > 0
+    pos = min(max(pos, 0), max(m.duration, 0))
+    var cmd: [String] = []
+    if hasDur != mediaStacked {   // no duration (live streams): no seek bar, title centred again
+        mediaStacked = hasDur
+        cmd += ["--set", "media.seek", "drawing=\(hasDur ? "on" : "off")",
+                "--set", "media.info", "width=\(hasDur ? "0" : "dynamic")", "y_offset=\(hasDur ? 8 : 0)"]
+    }
+    let state = hasDur ? "\(clockStr(pos)) / \(clockStr(m.duration))\t\(Int(pos / m.duration * 100))" : ""
+    if state != mediaShown {
+        mediaShown = state
+        let f = state.split(separator: "\t").map(String.init)
+        cmd += hasDur ? ["--set", "media.time", "drawing=on", "label=\(f[0])", "--set", "media.seek", "slider.percentage=\(f[1])"]
+                      : ["--set", "media.time", "drawing=off"]
+    }
+    if debug { log("media tick open=\(open) pos=\(String(format: "%.2f", pos)) playing=\(m.playing) send=\(!cmd.isEmpty)") }
+    sb(cmd)
+    guard open else { return }
+    // next tick just after the position's next whole second, so the clock never skips or repeats
+    let next = profile() == "lowpower" ? 5.0 : m.playing && hasDur ? 1.02 - pos.truncatingRemainder(dividingBy: 1) : 1.0
+    DispatchQueue.main.asyncAfter(deadline: .now() + next) { mediaTick(gen) }
+}
+
+// Minute timer: hide the island once a track has sat paused for 10 min. Any
+// new stream event (the file changes) restarts the count, since media_stream.sh
+// shows the island again on every event.
+var pausedSince: Date?, pausedMtime = 0.0, mediaHidden = false
+func mediaIdleCheck() {
+    guard let m = readMedia(), !m.title.isEmpty, !m.playing else { pausedSince = nil; mediaHidden = false; return }
+    let mt = mediaMtime()
+    if pausedSince == nil || mt != pausedMtime { pausedSince = Date(); pausedMtime = mt; mediaHidden = false }
+    guard !mediaHidden, Date().timeIntervalSince(pausedSince!) >= 600, popupOpen() != "media" else { return }
+    mediaHidden = true
+    if debug { log("media paused 10 min: hiding") }
+    sb(anim() + ["--set", "media", "drawing=off", "popup.drawing=off"])
 }
 
 // MARK: - Front app + last seen
@@ -493,6 +583,7 @@ func dispatch(_ env: [String: String]) {
         case "cancel": cancelPopupTimer()
         case "badges": updateBadges(force: true)
         case "keepawake": keepAwakeTick()
+        case "media": startMediaTicker(seek: Double(env["SEEK"] ?? ""))
         case "power": cachedProfile = nil; scheduleBadges(); scheduleRift()
         case "reload": cachedProfile = nil; loadRoutes(); loadColors(); attachItems(); scheduleRift(); updateBadges(force: true)
         default: break

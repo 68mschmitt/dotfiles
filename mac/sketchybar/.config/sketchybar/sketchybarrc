@@ -278,15 +278,28 @@ sketchybar --add item media right \
            --add bracket media_island media --set media_island "${island[@]}"
 route media media.sh
 for m in art app info prev play next time; do route media.$m; done
+route media.seek media.sh
 ctl=(icon.font="Hack Nerd Font:Bold:20.0" icon.padding_left=6 icon.padding_right=6 label.drawing=off)
+# media.info (width=0) and media.seek share one 230 px column: title on top, seek bar
+# 9 px below centre. A slider only takes clicks on its track, and SketchyBar mirrors the
+# item y_offset for that hit test (y_offset=-9 draws below but clicks land above), so the
+# item goes up 9 and the track and knob are drawn 18 down. barsd sets the time and position.
 sketchybar --add item media.art popup.media --set media.art drawing=off width=48 padding_left=8 \
                  background.drawing=on background.height=44 background.corner_radius=6 \
                  background.image.corner_radius=6 icon.drawing=off label.drawing=off \
            --subscribe media.art "${hover[@]}" \
            --add item media.app popup.media --set media.app icon.font="sketchybar-app-font:Regular:16.0" \
                  label.drawing=off icon.padding_left=8 --subscribe media.app "${hover[@]}" \
-           --add item media.info popup.media --set media.info icon.drawing=off label.max_chars=34 \
-                 label.font="Hack Nerd Font:Bold:13.0" --subscribe media.info "${hover[@]}" \
+           --add item media.info popup.media --set media.info icon.drawing=off label.max_chars=29 \
+                 label.font="Hack Nerd Font:Bold:13.0" width=0 y_offset=8 padding_right=0 \
+                 --subscribe media.info "${hover[@]}" \
+           --add slider media.seek popup.media 230 \
+           --set media.seek slider.highlight_color=$ACCENT slider.background.height=4 \
+                 slider.background.corner_radius=2 slider.background.color=0xff363a4f \
+                 slider.knob= slider.knob.font="Hack Nerd Font:Bold:10.0" slider.knob.color=$WHITE \
+                 slider.knob.drawing=on y_offset=9 slider.background.y_offset=-18 slider.knob.y_offset=-18 \
+                 padding_left=0 padding_right=8 \
+           --subscribe media.seek mouse.clicked "${hover[@]}" \
            --add item media.prev popup.media --set media.prev "${ctl[@]}" icon=󰒮 \
                  click_script="media-control previous-track" --subscribe media.prev "${hover[@]}" \
            --add item media.play popup.media --set media.play "${ctl[@]}" icon=󰐊 \
