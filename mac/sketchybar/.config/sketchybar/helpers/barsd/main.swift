@@ -191,11 +191,46 @@ let dateFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "EEE MMM 
 func updateClock() {
     let now = Date()
     sb(["--set", "clock", "label=\(timeFmt.string(from: now))", "--set", "date", "label=\(dateFmt.string(from: now))"])
+    keepAwakeTick()
 }
 func scheduleClock() {
     let now = Date().timeIntervalSince1970
     let next = (floor(now / 60) + 1) * 60 + 0.05
     DispatchQueue.main.asyncAfter(deadline: .now() + (next - now)) { updateClock(); scheduleClock() }
+}
+
+// MARK: - Keep awake
+
+// plugins/keepawake.sh writes "<pid>\t<end_epoch>" when it starts caffeinate.
+// Runs on `bar_notify keepawake` and on the minute timer (so also at start and
+// on wake): shows the time left on `keepawake` ("59m", "1h 20m"), or hides it and
+// removes the file once caffeinate is gone. A caffeinate that outlived its end
+// (the Mac slept through it) is killed.
+var keepAwakeShown: String?   // last label sent ("" = hidden); skips no-op sends
+func isCaffeinate(_ pid: pid_t) -> Bool {   // pids get reused: check the binary too
+    guard pid > 0, kill(pid, 0) == 0 else { return false }
+    var buf = [CChar](repeating: 0, count: 4096)   // PROC_PIDPATHINFO_MAXSIZE
+    return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 && String(cString: buf) == "/usr/bin/caffeinate"
+}
+func keepAwakeTick() {
+    let path = "\(stateDir)/keepawake"
+    var label = ""
+    if let s = readFile(path) {
+        let f = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t")
+        let pid = f.count == 2 ? pid_t(f[0]) ?? 0 : 0, end = f.count == 2 ? Int(f[1]) ?? 0 : 0
+        // fractional now: a fresh 1-hour session reads "59m", not "1h"
+        let left = Double(end) - Date().timeIntervalSince1970, alive = isCaffeinate(pid)
+        if alive && left > 0 {
+            let m = Int(left / 60)
+            label = m < 1 ? "<1m" : m < 60 ? "\(m)m" : m % 60 == 0 ? "\(m / 60)h" : "\(m / 60)h \(m % 60)m"
+        } else {
+            if alive { kill(pid, SIGTERM) }
+            unlink(path)
+        }
+    }
+    guard label != keepAwakeShown else { return }
+    keepAwakeShown = label
+    sb(label.isEmpty ? ["--set", "keepawake", "drawing=off"] : ["--set", "keepawake", "drawing=on", "label=\(label)"])
 }
 
 // MARK: - Front app + last seen
@@ -407,6 +442,7 @@ func dispatch(_ env: [String: String]) {
         case "arm": armPopup(env["ITEM"] ?? "", after: Double(env["DELAY"] ?? "") ?? popupClose)
         case "cancel": cancelPopupTimer()
         case "badges": updateBadges(force: true)
+        case "keepawake": keepAwakeTick()
         case "power": cachedProfile = nil; scheduleBadges(); scheduleRift()
         case "reload": cachedProfile = nil; loadRoutes(); loadColors(); attachItems(); scheduleRift(); updateBadges(force: true)
         default: break

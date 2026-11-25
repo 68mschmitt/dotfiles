@@ -3,7 +3,7 @@
 #   left    workspaces (per monitor) | rift state + front app
 #   center  date + time | next meeting, mic/cam in use | Dock badge bubbles (all monitors,
 #           hover = notification preview)
-#   right   now playing | cpu, memory, disk, network, volume, battery
+#   right   now playing | cpu, memory, disk, network, volume, keep awake, battery
 # Every island is drawn identically on every monitor (workspaces show the
 # workspaces of the monitor they sit on).
 # Performance: no item runs a shell script on hot paths. Every item's events go
@@ -198,6 +198,10 @@ add_rows toast 10 label.max_chars=60
 sketchybar --add item battery right \
            --set battery "${MAIN[@]}" update_freq=120 label.padding_right=10 \
            --subscribe battery system_woke power_source_change "${popup_owner[@]}" \
+           --add item keepawake right \
+           --set keepawake "${MAIN[@]}" drawing=off icon=󰅶 icon.color=$YELLOW \
+                 label.font="Hack Nerd Font:Bold:12.0" \
+           --subscribe keepawake mouse.clicked "${hover[@]}" \
            --add item volume right \
            --set volume "${MAIN[@]}" updates=when_shown \
            --subscribe volume volume_change mouse.scrolled "${popup_owner[@]}" \
@@ -213,8 +217,9 @@ sketchybar --add item battery right \
            --add item cpu right \
            --set cpu "${MAIN[@]}" icon=󰻠 label=–% icon.padding_left=10 \
            --subscribe cpu "${popup_owner[@]}" \
-           --add bracket system cpu memory disk network volume battery --set system "${island[@]}"
-route battery battery.sh; route volume volume.sh; route network network.sh
+           --add bracket system cpu memory disk network volume keepawake battery --set system "${island[@]}"
+route battery battery.sh; route keepawake keepawake.sh; route volume volume.sh
+route network network.sh
 route disk disk.sh; route memory memory.sh; route cpu cpu.sh
 
 # add_graph <parent> <color>: history graph at the top of a popup
@@ -228,7 +233,7 @@ add_graph cpu $ACCENT;     add_rows cpu 9
 add_graph memory $GREEN;   add_rows memory 10
 add_graph network $ORANGE; add_rows network 7
 add_rows disk 10
-add_rows battery 11
+add_rows battery 12
 sketchybar --add slider volume.slider popup.volume 220 \
            --set volume.slider slider.highlight_color=$ACCENT slider.background.height=6 \
                  slider.background.corner_radius=3 slider.background.color=0xff363a4f \

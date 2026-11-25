@@ -21,6 +21,20 @@ if [ "$SENDER" = mouse.clicked ]; then
   lpm="off"; [ "$(pmset -g | awk '/lowpowermode/ {print $2}')" = 1 ] && lpm="on"
   st=g; [ "$PCT" -le 50 ] && st=y; [ "$PCT" -le 20 ] && st=x
   settings="open 'x-apple.systempreferences:com.apple.Battery-Settings.extension'"
+  # keep awake (plugins/keepawake.sh): a running session shows its countdown and
+  # stops on click; otherwise 1 hour, and "until 5:00 PM" while that is >= 30 min
+  # away (D5). The 5 PM seconds are computed when the row is clicked.
+  ka_sh="$HOME/.config/sketchybar/plugins/keepawake.sh" ka_pid="" ka_end="" now=$(date +%s)
+  [ -f "$STATE_DIR/keepawake" ] && IFS=$'\t' read -r ka_pid ka_end < "$STATE_DIR/keepawake"
+  if [[ $ka_pid =~ ^[0-9]+$ && $ka_end =~ ^[0-9]+$ ]] && kill -0 "$ka_pid" 2>/dev/null && [ "$ka_end" -gt "$now" ]; then
+    m=$(( (ka_end - now - 1) / 60 )); left_ka="$m"m   # -1: same rounding as barsd ("59m" at start)
+    [ $m -lt 1 ] && left_ka="<1m"; [ $m -ge 60 ] && { left_ka="$((m / 60))h"; [ $((m % 60)) -gt 0 ] && left_ka+=" $((m % 60))m"; }
+    keep="$(printf '󰅶\tKeep awake · %s left — stop\t%s stop\ta' "$left_ka" "$ka_sh")"
+  else
+    keep="$(printf '󰅶\tKeep awake · 1 hour\t%s start 3600\ta' "$ka_sh")"
+    [ $(( $(date -v17H -v0M -v0S +%s) - now )) -ge 1800 ] &&
+      keep+=$'\n'"$(printf '󰅶\tKeep awake · until 5:00 PM\t%s start $(( $(date -v17H -v0M -v0S +%%s) - $(date +%%s) ))\ta' "$ka_sh")"
+  fi
   rows() { # $1 = energy lines (or a placeholder)
     printf '󰂄\tBattery %s%% · %s\t%s\th\n' "$PCT" "${state:-unknown}" "$settings"
     printf '󰁹\t%s  %s\t\t%s\n' "$(meter "$PCT" 16)" "${left:-no estimate}" "$st"
@@ -28,14 +42,15 @@ if [ "$SENDER" = mouse.clicked ]; then
     printf '󰁹\tHealth %s · %s cycles\t\tm\n' "$health" "${cycles:-?}"
     printf '\tUSING SIGNIFICANT ENERGY\t\ts\n'
     printf '%s\n' "$1"
+    printf '%s\n' "$keep"
     printf '\tBattery settings\t%s\ta\n' "$settings"
   }
-  rows "$(printf '󰔟\tsampling…\t\tm')" | fill_popup "$NAME" 10
+  rows "$(printf '󰔟\tsampling…\t\tm')" | fill_popup "$NAME" 12
   [ "$(sketchybar --query "$NAME" | jq -r .popup.drawing)" = on ] || exit 0
   # top's power column over a 1s sample (second block), skipping top itself
   energy="$(top -l 2 -s 1 -n 10 -o power -stats power,command 2>/dev/null |
     awk '/^POWER/ {blk++; next} blk == 2 && NF >= 2 && $1+0 > 1 && $2 != "top" {printf "󰚥\t%5.1f  %s\topen -a \"Activity Monitor\"\tr\n", $1, $2}' | head -4)"
-  rows "${energy:-$(printf '󰄬\tnothing notable\t\tg')}" | fill_popup "$NAME" 10 keep
+  rows "${energy:-$(printf '󰄬\tnothing notable\t\tg')}" | fill_popup "$NAME" 12 keep
   exit 0
 fi
 
