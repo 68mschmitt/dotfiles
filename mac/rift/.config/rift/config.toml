@@ -154,3 +154,4 @@ workspace_rules = []
 "Meta + Ctrl + B" = { exec = ["/bin/bash", "-c", "cd /Users/michael.schmitt/.scripts/wallpaper-scripts/ && ./blacklist-wallpaper.sh"] }
 "Meta + Alt + D"  = { exec = ["/Users/michael.schmitt/.local/bin/dictate-toggle"] }
 "Meta + Alt + W"  = { exec = ["/Users/michael.schmitt/.local/bin/dictate-toggle", "-w"] }
+"Meta + Shift + B" = { exec = ["/Users/michael.schmitt/bella/bin/voicectl", "toggle-current"] }   # Bella voice queue: play/pause

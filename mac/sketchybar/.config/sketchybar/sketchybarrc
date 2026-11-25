@@ -285,6 +285,10 @@ sketchybar --add item media.art popup.media --set media.art drawing=off width=48
                  label.font="Hack Nerd Font:Regular:12.0" label.padding_right=12 \
            --subscribe media.time "${hover[@]}"
 
+##### Right: Bella voice queue (lives in ~/bella; skipped when absent) #####
+# Queued spoken replies from Bella's /talk: click = list, right-click = play/pause.
+[ -f "$HOME/bella/sketchybar/item.sh" ] && source "$HOME/bella/sketchybar/item.sh"
+
 ##### Power-aware driver #####
 # Starts the C providers and retunes polling for AC / battery / Low Power Mode.
 sketchybar --add item power right \
