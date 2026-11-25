@@ -5,13 +5,15 @@
 //   bar_volume step <±N>           -> relative, clamped; N>0 while muted also unmutes
 //   bar_volume mute on|off|toggle  -> prints the new state
 //   bar_volume devices             -> "<1 = default|0>\t<name>" per output device
+//   bar_volume inputs              -> "<1 = default|0>\t<muted 1|0|->\t<uid>\t<name>" per input
+//                                     device (- = no mute control)
 // Exit 0 ok, 1 usage, 2 the default output has no settable volume (some docks/HDMI).
 //   make -C ~/.config/sketchybar/helpers   ->  bin/bar_volume
 import Darwin
 
 let args = Array(CommandLine.arguments.dropFirst())
 func usage() -> Never {
-    fputs("usage: bar_volume get | set <0-100> | step <±N> | mute on|off|toggle | devices\n", stderr)
+    fputs("usage: bar_volume get | set <0-100> | step <±N> | mute on|off|toggle | devices | inputs\n", stderr)
     exit(1)
 }
 func arg(_ i: Int) -> String? { i < args.count ? args[i] : nil }
@@ -31,6 +33,12 @@ case ("mute", "off"): result = setOutputMute(false)
 case ("mute", "toggle"): result = setOutputMute(nil)
 case ("devices", nil):
     for d in outputDevices() { print("\(d.isDefault ? 1 : 0)\t\(d.name)") }
+    exit(0)
+case ("inputs", nil):
+    for d in audioDevices(input: true) {
+        let m = inputMuted(d.id).map { $0 ? "1" : "0" } ?? "-"
+        print("\(d.isDefault ? 1 : 0)\t\(m)\t\(d.uid)\t\(d.name)")
+    }
     exit(0)
 default:
     usage()

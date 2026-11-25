@@ -147,7 +147,8 @@ sketchybar --add item meeting center \
            --subscribe meeting calendar_update system_woke mouse.clicked "${hover[@]}" \
            --add item av.mic center \
            --set av.mic "${MAIN[@]}" drawing=off updates=on icon=󰍬 icon.color=$RED label.drawing=off \
-           --subscribe av.mic av_update \
+                 label.padding_right=8 \
+           --subscribe av.mic av_update mouse.clicked "${hover[@]}" \
            --add item av.cam center \
            --set av.cam "${MAIN[@]}" drawing=off icon=󰄀 icon.color=$GREEN label.drawing=off \
                  icon.padding_right=8 \
@@ -248,7 +249,7 @@ sketchybar --add slider volume.slider popup.volume 220 \
                  padding_left=10 padding_right=10 icon=󰕾 icon.padding_left=10 \
            --subscribe volume.slider mouse.clicked "${hover[@]}"
 route volume.slider volume_slider.sh
-add_rows volume 10
+add_rows volume 20   # outputs + inputs (volume.sh)
 
 ##### Right: AI usage + GitHub #####
 sketchybar --add item ai right \

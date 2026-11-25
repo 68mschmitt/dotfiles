@@ -6,8 +6,9 @@
 //   - Rift workspace labels + rift_state (Rift subscriptions call `bar_notify rift`)
 //   - clock/date (minute-aligned timer), front app name + per-app "last seen"
 //   - Dock badge bubbles (Accessibility, in-process, power-aware interval)
-//   - volume scroll (over volume and media) and volume_change, via CoreAudio
-//     in-process (../audio/Audio.swift)
+//   - volume scroll (over volume and media) and volume_change (headphones icon),
+//     mic mute state of av.mic (the mute follows the default input), via
+//     CoreAudio in-process (../audio/Audio.swift)
 //   - media popup position + seek bar ticker, paused-media auto-hide
 //   - everything else (clicks, rare events) is dispatched to the item's plugin
 //     script from ~/.cache/sketchybar/routes.tsv, with the same env vars
@@ -15,6 +16,7 @@
 // Commands go back to SketchyBar over its Mach port (no sketchybar CLI fork).
 import AppKit
 import ApplicationServices
+import CoreAudio
 import Foundation
 
 let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -251,13 +253,14 @@ func keepAwakeTick() {
 // one step instead of stalling the Mach receive loop.
 let audioQueue = DispatchQueue(label: "barsd.audio", qos: .userInteractive)
 var volumeShown: VolumeState?                 // main thread; skips no-op sends
+var headphones = false, headphonesShown = false   // main thread; the default output's name matches
 var pendingDelta = 0, audioBusy = false       // main thread
 var lastStep = (at: 0.0, sign: 0)
 func renderVolume(_ s: VolumeState?) {
-    guard let s = s, s != volumeShown else { return }
-    volumeShown = s
+    guard let s = s, s != volumeShown || headphones != headphonesShown else { return }
+    volumeShown = s; headphonesShown = headphones
     let v = s.volume
-    let icon = s.muted || v == 0 ? "󰖁" : v >= 60 ? "󰕾" : v >= 30 ? "󰖀" : "󰕿"
+    let icon = s.muted || v == 0 ? "󰖁" : headphones ? "󰋋" : v >= 60 ? "󰕾" : v >= 30 ? "󰖀" : "󰕿"
     sb(anim() + ["--set", "volume", "icon=\(icon)", "label=\(s.muted ? "muted" : "\(v)%")",
                  "label.color=\(c(s.muted ? "RED" : "WHITE"))", "--set", "volume.slider", "slider.percentage=\(v)"])
 }
@@ -282,8 +285,80 @@ func flushVolume() {
         DispatchQueue.main.async { audioBusy = false; renderVolume(s); flushVolume() }
     }
 }
+// Same pattern as volume.sh. SketchyBar fires volume_change on a default-output
+// switch too, so the name (one property read, no device list) is re-read there.
+func isHeadphones(_ name: String) -> Bool {
+    name.range(of: "Shokz|AirPods|Headphones|BlackShark", options: [.regularExpression, .caseInsensitive]) != nil
+}
 func volumeChanged() {
-    audioQueue.async { let s = readVolume(); DispatchQueue.main.async { renderVolume(s) } }
+    audioQueue.async {
+        let s = readVolume(), hp = defaultOutputDevice().flatMap(deviceName).map(isHeadphones) ?? false
+        DispatchQueue.main.async { headphones = hp; renderVolume(s) }
+    }
+}
+
+// MARK: - Mic mute (av.mic)
+
+// Clicking av.mic runs av.sh, which toggles the default input's mute with
+// SwitchAudioSource (D5) and sends `bar_notify mic`. barsd watches the default
+// input and its mute property on audioQueue: while muted, the mute follows the
+// default input (a new default gets muted, the old one unmuted), so a headset
+// plugged in mid-call can't go live. `mic_muted` (the default input's name)
+// exists while the default input is muted, for later packets. av.mic shows while an app records
+// (av_update MIC=on) or while muted: grey mic-off icon and a red "muted".
+let micMutedPath = "\(stateDir)/mic_muted"
+var micWatched = AudioObjectID(kAudioObjectUnknown)   // audioQueue: the device whose mute we watch
+var micWanted = false                                 // audioQueue: the mute follows the default
+var micInUse = false, micMuted = false                // main thread
+var micShown: (drawn: Bool, muted: Bool)?             // main thread
+let micMuteChanged: AudioObjectPropertyListenerProc = { _, _, _, _ in
+    audioQueue.async { micSync(deviceChange: false) }; return noErr
+}
+let micDefaultChanged: AudioObjectPropertyListenerProc = { _, _, _, _ in
+    audioQueue.async { micSync(deviceChange: true) }; return noErr
+}
+// audioQueue. deviceChange: re-apply the wanted mute to a new default input;
+// otherwise (mute changed, bar_notify mic, startup) adopt the default's mute.
+func micSync(deviceChange: Bool) {
+    let dev = defaultInputDevice() ?? AudioObjectID(kAudioObjectUnknown), old = micWatched
+    if dev != old {
+        if old != kAudioObjectUnknown { watchInputMute(old, micMuteChanged, on: false) }
+        if dev != kAudioObjectUnknown { watchInputMute(dev, micMuteChanged, on: true) }
+        micWatched = dev
+        if deviceChange && micWanted {
+            if dev != kAudioObjectUnknown { setInputMute(dev, true) }
+            if old != kAudioObjectUnknown && inputMuted(old) == true { setInputMute(old, false) }
+        }
+    }
+    let muted = inputMuted(dev) ?? false
+    // a new default with no mute control keeps the wish for the next device
+    if !(deviceChange && micWanted) { micWanted = muted }
+    if muted { writeFile(micMutedPath, "\(deviceName(dev) ?? "")\n") }
+    else { try? FileManager.default.removeItem(atPath: micMutedPath) }
+    if debug { log("mic dev=\(dev) changed=\(deviceChange) muted=\(muted) wanted=\(micWanted)") }
+    DispatchQueue.main.async { micMuted = muted; renderMic() }
+}
+func renderMic() {
+    let drawn = micInUse || micMuted
+    if let s = micShown, s.drawn == drawn, s.muted == micMuted { return }
+    micShown = (drawn, micMuted)
+    let d = "drawing=\(drawn ? "on" : "off")"
+    if micMuted {
+        sb(["--set", "av.mic", d, "icon=󰍭", "icon.color=\(c("GREY"))", "label=muted",
+            "label.color=\(c("RED"))", "label.drawing=on"])
+    } else {
+        sb(["--set", "av.mic", d, "icon=󰍬", "icon.color=\(c("RED"))", "label.drawing=off"])
+    }
+}
+func startAudioWatch() {
+    audioQueue.async {
+        _ = readVolume()   // the first CoreAudio call sets up the HAL (~50 ms)
+        watchSystem(defaultInputAddress, micDefaultChanged)
+        let inUse = inputInUse()
+        DispatchQueue.main.async { micInUse = inUse }
+        micSync(deviceChange: false)
+        DispatchQueue.main.async { volumeChanged() }
+    }
 }
 
 // MARK: - Media
@@ -584,6 +659,7 @@ func dispatch(_ env: [String: String]) {
         case "badges": updateBadges(force: true)
         case "keepawake": keepAwakeTick()
         case "media": startMediaTicker(seek: Double(env["SEEK"] ?? ""))
+        case "mic": audioQueue.async { micSync(deviceChange: false) }
         case "power": cachedProfile = nil; scheduleBadges(); scheduleRift()
         case "reload": cachedProfile = nil; loadRoutes(); loadColors(); attachItems(); scheduleRift(); updateBadges(force: true)
         default: break
@@ -613,6 +689,8 @@ func dispatch(_ env: [String: String]) {
         scrollVolume(env)
     case "volume_change" where name == "volume":
         volumeChanged()
+    case "av_update" where name == "av.mic":   // av.sh still runs (av.cam, call mode)
+        micInUse = env["MIC"] == "on"; renderMic(); spawnScript(name, env)
     case "front_app_switched" where name == "front_app":
         frontApp(env["INFO"] ?? "")
     case "display_change" where name == "barsd.events":
@@ -663,7 +741,7 @@ for line in (readFile("\(stateDir)/seen.tsv") ?? "").split(separator: "\n") {
 if let app = NSWorkspace.shared.frontmostApplication?.localizedName { frontApp(app) }
 updateClock(); scheduleClock()
 updateBadges(force: true); scheduleBadges()
-audioQueue.async { _ = readVolume() }   // the first CoreAudio call sets up the HAL (~50 ms)
+startAudioWatch()
 riftPending = true; renderRift()
 writeFile("\(stateDir)/barsd.ready", "\(getpid())\n")
 RunLoop.main.run()
