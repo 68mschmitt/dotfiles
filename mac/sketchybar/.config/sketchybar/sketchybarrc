@@ -247,15 +247,21 @@ sketchybar --add item ai right \
 route ai ai.sh
 add_rows ai 10 label.max_chars=72
 
-sketchybar --add item gh.prs right \
+# gh.stale (cloud-off, added first so it sits at the island's right end): shown by
+# gh.sh while gh_status is offline or gh.json is older than 3x the poll interval.
+sketchybar --add item gh.stale right \
+           --set gh.stale "${MAIN[@]}" drawing=off icon=󰅤 icon.color=$ORANGE label.drawing=off \
+                 icon.padding_right=8 \
+           --subscribe gh.stale mouse.clicked "${hover[@]}" \
+           --add item gh.prs right \
            --set gh.prs "${MAIN[@]}" icon=󰘬 label=– label.padding_right=10 \
                  update_freq=120 \
            --subscribe gh.prs system_woke "${popup_owner[@]}" \
            --add item gh.reviews right \
            --set gh.reviews "${MAIN[@]}" icon=󰳐 label=– icon.padding_left=10 \
            --subscribe gh.reviews mouse.clicked "${hover[@]}" \
-           --add bracket gh_island gh.reviews gh.prs --set gh_island "${island[@]}"
-route gh.prs gh.sh; route gh.reviews gh.sh
+           --add bracket gh_island gh.reviews gh.prs gh.stale --set gh_island "${island[@]}"
+route gh.prs gh.sh; route gh.reviews gh.sh; route gh.stale gh.sh
 add_rows gh.prs 18 label.max_chars=76
 
 ##### Right: now playing (mini-player popup, horizontal) #####
