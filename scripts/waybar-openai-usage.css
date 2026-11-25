@@ -1,0 +1,40 @@
+/* AI fuel buddy — inherits the current Catppuccin Mocha palette. */
+#custom-openai-usage {
+  color: @lavender;
+  background-color: alpha(@mauve, 0.09);
+  border: 1px solid alpha(@mauve, 0.20);
+  border-radius: 10px;
+  margin: 3px 2px;
+  padding: 0 9px;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+#custom-openai-usage.low {
+  color: @peach;
+  background-color: alpha(@peach, 0.08);
+  border-color: alpha(@peach, 0.22);
+}
+
+#custom-openai-usage.critical,
+#custom-openai-usage.empty {
+  color: @red;
+  background-color: alpha(@red, 0.09);
+  border-color: alpha(@red, 0.25);
+}
+
+#custom-openai-usage.stale,
+#custom-openai-usage.waiting {
+  color: @overlay1;
+  background-color: alpha(@surface0, 0.40);
+  border-color: alpha(@overlay0, 0.25);
+}
+
+#custom-openai-usage.auth {
+  color: @yellow;
+  background-color: alpha(@yellow, 0.08);
+  border-color: alpha(@yellow, 0.22);
+}
+
+#custom-openai-usage:hover {
+  background-color: @surface0;
+}

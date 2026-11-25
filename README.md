@@ -8,6 +8,7 @@ This repository contains configuration files for my development environment, inc
 
 - **Neovim** - Modern Vim-based text editor with Lua configuration
 - **Tmux** - Terminal multiplexer for managing multiple terminal sessions
+- **Waybar** - [OpenAI fuel widget](scripts/WAYBAR_OPENAI_README.md) sharing the tmux usage cache
 - **Ghostty** - Terminal emulator configuration
 - **Yabai** - Tiling window manager for macOS
 - **Skhd** - Simple hotkey daemon for macOS keyboard shortcuts
@@ -42,8 +43,9 @@ Use GNU Stow to symlink configurations into your home directory:
 This creates symlinks for every top-level package in this repo (`neovim`,
 `tmux`, `ghostty`, `scripts`, `plover`, `pi`, `prime`, `claude`), plus the macOS-specific
 packages under `mac/` (`skhd`, `yabai`) when run on macOS. On first run it
-also seeds the wallpaper config (`~/.config/my-wallpapers/`) automatically—
-this one command is the entire setup, no follow-up steps required.
+also seeds the wallpaper config (`~/.config/my-wallpapers/`) automatically.
+The optional [Waybar widget](scripts/WAYBAR_OPENAI_README.md#waybar-wiring)
+has a small integration step for an existing JaKooLit/Catppuccin bar.
 
 Options:
 - `--dry-run` - Preview changes without creating symlinks

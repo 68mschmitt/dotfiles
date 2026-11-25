@@ -1,0 +1,14 @@
+{
+  "custom/openai-usage": {
+    "exec": "$HOME/projects/dotfiles/scripts/waybar-openai-status.sh",
+    "return-type": "json",
+    "format": "{}",
+    "interval": 15,
+    "signal": 8,
+    "tooltip": true,
+    "hide-empty-text": true,
+    "on-click": "$HOME/projects/dotfiles/scripts/waybar-openai-status.sh toggle",
+    "on-click-right": "$HOME/projects/dotfiles/scripts/waybar-openai-status.sh refresh",
+    "exec-on-event": false
+  }
+}
