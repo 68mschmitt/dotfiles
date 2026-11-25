@@ -142,11 +142,11 @@ route date agenda.sh; route clock clock.sh
 add_rows date 14 label.max_chars=80
 
 sketchybar --add item meeting center \
-           --set meeting "${MAIN[@]}" drawing=off update_freq=30 icon=󰃰 icon.padding_left=10 \
+           --set meeting "${MAIN[@]}" drawing=off updates=on update_freq=30 icon=󰃰 icon.padding_left=10 \
                  label.padding_right=10 \
            --subscribe meeting calendar_update system_woke mouse.clicked "${hover[@]}" \
            --add item av.mic center \
-           --set av.mic "${MAIN[@]}" drawing=off icon=󰍬 icon.color=$RED label.drawing=off \
+           --set av.mic "${MAIN[@]}" drawing=off updates=on icon=󰍬 icon.color=$RED label.drawing=off \
            --subscribe av.mic av_update \
            --add item av.cam center \
            --set av.cam "${MAIN[@]}" drawing=off icon=󰄀 icon.color=$GREEN label.drawing=off \
