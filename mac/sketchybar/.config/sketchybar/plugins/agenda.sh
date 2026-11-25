@@ -26,7 +26,7 @@ outlook='open -a "Microsoft Outlook"'
     style=r icon=󰃰
     if [ "$start" -le "$now" ]; then style=g; icon=󰤙; when="now · $(( (end - now + 59) / 60 ))m left"
     elif [ $((start - now)) -le 900 ]; then style=y; when="in $(( (start - now + 59) / 60 ))m"; fi
-    click="$outlook"; [ -n "$url" ] && { click="open '$url'"; icon=󰤙; }
+    click="$outlook"; [ -n "$url" ] && { click="open '$(join_url "$url")'"; icon=󰤙; }
     short="$title"; [ ${#short} -gt 44 ] && short="${short:0:43}…"
     printf '%s\t%-17s %s%s\t%s\t%s\n' "$icon" "$when" "$short" "${url:+   join ›}" "$click" "$style"
     n=$((n + 1)); [ $n -ge 9 ] && break

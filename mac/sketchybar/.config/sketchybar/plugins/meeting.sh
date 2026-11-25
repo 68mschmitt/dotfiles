@@ -20,7 +20,7 @@ dur() { local m=$(( ($1 + 59) / 60 )); [ $m -ge 60 ] && printf '%dh %dm' $((m / 
 IFS=$'\t' read -r kind start end title url <<< "$(pick)"
 
 if [ "$SENDER" = mouse.clicked ]; then
-  if [ "$BUTTON" != right ] && [ -n "$url" ]; then open "$url"
+  if [ "$BUTTON" != right ] && [ -n "$url" ]; then open "$(join_url "$url")"
   else NAME=date SENDER=mouse.clicked "$HOME/.config/sketchybar/plugins/agenda.sh"; fi
   exit 0
 fi
