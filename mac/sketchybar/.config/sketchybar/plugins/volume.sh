@@ -20,9 +20,12 @@ case "$SENDER" in
     step=5; [ "${SCROLL_DELTA:-0}" -lt 0 ] && step=-5
     osascript -e "set volume output volume $((cur + step))" ;;
   mouse.clicked)
+    # header first: osascript + 2x SwitchAudioSource take ~400 ms; the device name comes in the keep pass
+    sound='open "x-apple.systempreferences:com.apple.Sound-Settings.extension"'
+    popup_header "$NAME" 10 $'󰓃\tOutput\t'"$sound"$'\th' || exit 0
     muted="$(osascript -e 'output muted of (get volume settings)')"
     cur="$(SwitchAudioSource -c -t output 2>/dev/null)"
-    { printf '󰓃\t%s\topen "x-apple.systempreferences:com.apple.Sound-Settings.extension"\th\n' "${cur:-Output}"
+    { printf '󰓃\t%s\t%s\th\n' "${cur:-Output}" "$sound"
       if [ "$muted" = true ]; then printf '󰖁\tUnmute\t+osascript -e "set volume without output muted"\ta\n'
       else printf '󰝟\tMute\t+osascript -e "set volume with output muted"\ta\n'; fi
       printf '\tOUTPUT DEVICE\t\ts\n'
@@ -30,5 +33,5 @@ case "$SENDER" in
         if [ "$dev" = "$cur" ]; then printf '󰄬\t%s\t\tg\n' "$dev"
         else printf '󰓃\t%s\tSwitchAudioSource -t output -s "%s" >/dev/null\tr\n' "$dev" "$dev"; fi
       done
-    } | fill_popup "$NAME" 10 ;;
+    } | fill_popup "$NAME" 10 keep ;;
 esac

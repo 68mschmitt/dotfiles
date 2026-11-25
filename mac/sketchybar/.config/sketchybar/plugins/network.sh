@@ -25,8 +25,13 @@ case "$SENDER" in
     [ -z "$iface" ] && sketchybar --set "$NAME" label="offline"
     sketchybar --set "$NAME" icon="$icon" icon.color="$col" ;;
   mouse.clicked)
-    iface="$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')"
-    gw="$(route -n get default 2>/dev/null | awk '/gateway:/ {print $2}')"
+    # header first (~150 ms of lookups below, ~200 on Wi-Fi): one route call + the item's own
+    # icon (set by network_iface) and rate; the keep pass adds the Wi-Fi name and signal
+    settings="open 'x-apple.systempreferences:com.apple.Network-Settings.extension'"
+    read -r iface gw <<< "$(route -n get default 2>/dev/null | awk '/interface:/ {i=$2} /gateway:/ {g=$2} END {print i, g}')"
+    IFS=$'\t' read -r kicon rate <<< "$(sketchybar --query network | jq -r '[.icon.value, .label.value] | @tsv')"
+    case "$kicon" in 󰖩) kind=Wi-Fi ;; *) kind=Ethernet; kicon=󰈀 ;; esac   # same rule as the full header
+    popup_header "$NAME" 7 "$kicon"$'\t'"$kind · ${iface:-offline} · $rate"$'\t'"$settings"$'\th' || exit 0
     wdev="$(wifi_dev)"
     if [ "$iface" = "$wdev" ]; then kind="$(wifi_name "$wdev")"; kicon=󰖩; sig="$(wifi_signal)"
     else kind=Ethernet; kicon=󰈀; sig=""; fi
@@ -35,10 +40,8 @@ case "$SENDER" in
     vpn="off"; vs=m
     netstat -rn -f inet 2>/dev/null | awk '$1=="default" && $NF ~ /^utun/ {f=1} END {exit !f}' && { vpn="on (tunnel)"; vs=g; }
     scutil --nc list 2>/dev/null | grep -q "(Connected)" && { vpn="on"; vs=g; }
-    rate="$(sketchybar --query network | jq -r .label.value)"
     wpower="$(networksetup -getairportpower "$wdev" 2>/dev/null | awk '{print $NF}')"
     if [ "$wpower" = On ]; then wnext=off; wlabel="Turn Wi-Fi off"; else wnext=on; wlabel="Turn Wi-Fi on"; fi
-    settings="open 'x-apple.systempreferences:com.apple.Network-Settings.extension'"
     { printf '%s\t%s · %s · %s\t%s\th\n' "$kicon" "$kind${sig:+ · $sig}" "${iface:-offline}" "$rate" "$settings"
       # copy feedback: `+` keeps the popup open; row 2 (after the header) flips to "Copied", then closes
       [ -n "$ip" ] && printf '󰩟\tIP %s   (click to copy)\t+printf %%s %s | pbcopy; sketchybar --set %s.row.2 icon=󰄬 icon.color=%s label="Copied %s"; sleep 1.2; %s/popup.sh close %s\tr\n' \
@@ -48,5 +51,5 @@ case "$SENDER" in
       printf '󰖂\tVPN %s\t\t%s\n' "$vpn" "$vs"
       [ -n "$wdev" ] && printf '󰖩\t%s\t+networksetup -setairportpower %s %s; sleep 1; $HOME/.config/sketchybar/plugins/popup.sh close %s\ta\n' "$wlabel" "$wdev" "$wnext" "$NAME"
       printf '\tNetwork settings\t%s\ta\n' "$settings"
-    } | fill_popup "$NAME" 7 ;;
+    } | fill_popup "$NAME" 7 keep ;;
 esac

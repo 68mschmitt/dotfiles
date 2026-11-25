@@ -50,13 +50,16 @@ popup_cancel() { "$BAR_NOTIFY" cancel 2>/dev/null; }
 popup_activate_display() {
   [ -x "$BAR_DISPLAY" ] || return 0
   local mx my uuid fx fy fw fh active n
+  # the three lookups are independent: run them side by side (~45 ms instead of ~95 ms in a row;
+  # this is on every popup's path to its first paint)
+  exec 8< <(sketchybar --query displays) 9< <("$BAR_DISPLAY" active)
   read -r mx my <<< "$("$BAR_DISPLAY" where)"
-  IFS=$'\x1f' read -r uuid fx fy fw fh <<< "$(sketchybar --query displays | jq -r --argjson x "$mx" --argjson y "$my" '
+  IFS=$'\x1f' read -r uuid fx fy fw fh <<< "$(jq -r --argjson x "$mx" --argjson y "$my" '
     map(select($x >= .frame.x and $x < .frame.x + .frame.w and $y >= .frame.y and $y < .frame.y + .frame.h))
     | first // empty | [.UUID, (.frame.x|floor), (.frame.y|floor), (.frame.w|floor), (.frame.h|floor)]
-    | map(tostring) | join("\u001f")')"
+    | map(tostring) | join("\u001f")' <&8 2>/dev/null)"
+  read -r active <&9; exec 8<&- 9<&-
   [ -n "$uuid" ] || return 0
-  active="$("$BAR_DISPLAY" active)"
   [ "$uuid" = "$active" ] && return 0
   n="$(rift-cli query workspaces --display "$uuid" 2>/dev/null | jq '[.[] | select(.is_active) | .window_count] | add // 0')"
   if [ "${n:-0}" -gt 0 ]; then
@@ -83,6 +86,14 @@ popup_toggle() { # item
     popup_open "$1"
   fi
 }
+
+# popup_header <parent> <max> <header-tsv>: open now with the header + "loading…",
+# then the caller gathers and fills every row in keep mode. Returns 1 when this
+# click closed the popup instead (caller stops). For popups whose rows take
+# > 150 ms to gather; keep the header cheap (<= 1 sketchybar query) and refine
+# it in the keep pass:
+#   popup_header "$NAME" 7 "$header" || exit 0; { …all rows… } | fill_popup "$NAME" 7 keep
+popup_header() { printf '%s\n󰔟\tloading…\t\tm\n' "$3" | fill_popup "$1" "$2" toggle; [ "$(popup_current)" = "$1" ]; }
 
 # Fill popup rows <parent>.row.1..N from stdin, one row per line:
 #   icon<TAB>label<TAB>click<TAB>style
@@ -143,6 +154,14 @@ fill_popup() {
     args+=(--set "$row" icon="$icon" label="$label" "${STYLE[@]}" click_script="$cs")
   done
   for ((j = i + 1; j <= have; j++)); do args+=(--remove "$parent.row.$j"); done
+  if [ "$mode" = keep ]; then
+    # a click (or another popup) can close this one between the check above and this write, while a
+    # popup_header caller was still gathering: the sets then miss removed rows and the adds land in a
+    # closed popup, so stay quiet and drop those rows again
+    [ ${#args[@]} -gt 0 ] && sketchybar "${args[@]}" 2>/dev/null
+    [ "$(popup_current)" = "$parent" ] || popup_hide "$parent"
+    return 0
+  fi
   [ ${#args[@]} -gt 0 ] && sketchybar "${args[@]}"
   case "$mode" in on|toggle) popup_open "$parent" ;; esac
 }
