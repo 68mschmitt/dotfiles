@@ -22,6 +22,9 @@ case "$SENDER" in
     if [ -z "$iface" ]; then icon=󰖪; col=$RED
     elif [ "$iface" = "$(wifi_dev)" ]; then icon=󰖩; col=$WHITE
     else icon=󰈀; col=$WHITE; fi
+    # latency badge shown (latency.sh state "bad good target", bad >= 2): icon stays orange
+    if [ -n "$iface" ] && [ -f "$STATE_DIR/latency" ] && read -r lb _ < "$STATE_DIR/latency" \
+       && [ "${lb:-0}" -ge 2 ] 2>/dev/null; then col=$ORANGE; fi
     [ -z "$iface" ] && sketchybar --set "$NAME" label="offline"
     sketchybar --set "$NAME" icon="$icon" icon.color="$col" ;;
   mouse.clicked)

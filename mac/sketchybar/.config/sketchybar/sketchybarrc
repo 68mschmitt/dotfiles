@@ -205,6 +205,12 @@ sketchybar --add item battery right \
            --add item volume right \
            --set volume "${MAIN[@]}" updates=when_shown \
            --subscribe volume volume_change mouse.scrolled "${popup_owner[@]}" \
+           --add item network.lat right \
+           --set network.lat "${MAIN[@]}" drawing=off update_freq=30 updates=on icon.drawing=off \
+                 label.font="Hack Nerd Font:Bold:12.0" label.color=$DARK label.padding_left=6 \
+                 label.padding_right=6 background.drawing=on background.color=$ORANGE \
+                 background.height=18 background.corner_radius=6 \
+           --subscribe network.lat network_iface \
            --add item network right \
            --set network "${MAIN[@]}" icon=󰈀 label="↓  0B ↑  0B" label.font="Hack Nerd Font:Bold:12.0" \
            --subscribe network network_iface "${popup_owner[@]}" \
@@ -217,9 +223,9 @@ sketchybar --add item battery right \
            --add item cpu right \
            --set cpu "${MAIN[@]}" icon=󰻠 label=–% icon.padding_left=10 \
            --subscribe cpu "${popup_owner[@]}" \
-           --add bracket system cpu memory disk network volume keepawake battery --set system "${island[@]}"
+           --add bracket system cpu memory disk network network.lat volume keepawake battery --set system "${island[@]}"
 route battery battery.sh; route keepawake keepawake.sh; route volume volume.sh
-route network network.sh
+route network network.sh; route network.lat latency.sh   # latency badge (pings the gateway)
 route disk disk.sh; route memory memory.sh; route cpu cpu.sh
 
 # add_graph <parent> <color>: history graph at the top of a popup
