@@ -86,7 +86,8 @@ add_rows() { printf '%s\t%s\n' "$1" "$3" >> "$STATE/rows.tsv"; }
 ##### Left: workspaces #####
 # Rift virtual workspaces (global numbering: 1-3 built-in, 4-6 / 7-9 externals
 # left-to-right). barsd (notified by Rift via `bar_notify rift`) sets highlight,
-# app icons and which monitor shows each label.
+# app icons and which monitor shows each label. A workspace is drawn only while
+# it has windows or is the one on screen, so Cmd+N to an empty one adds it.
 for sid in 1 2 3 4 5 6 7 8 9
 do
   ws=(

@@ -19,11 +19,11 @@ hot_reload = true
 # Keep sketchybar workspace labels in sync: Rift pings barsd (tiny C sender, no shell)
 run_on_start = [
   "/Users/michael.schmitt/.config/rift/assign-workspaces.py",
-  "rift-cli subscribe cli --event workspace_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
-  "rift-cli subscribe cli --event windows_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
-  "rift-cli subscribe cli --event focused_window_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
-  "rift-cli subscribe cli --event layout_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
-  "rift-cli subscribe cli --event binding_mode_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
+  "/opt/homebrew/bin/rift-cli subscribe cli --event workspace_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
+  "/opt/homebrew/bin/rift-cli subscribe cli --event windows_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
+  "/opt/homebrew/bin/rift-cli subscribe cli --event focused_window_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
+  "/opt/homebrew/bin/rift-cli subscribe cli --event layout_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
+  "/opt/homebrew/bin/rift-cli subscribe cli --event binding_mode_changed --command /Users/michael.schmitt/.config/sketchybar/helpers/bin/bar_notify --args rift",
 ]
 
 [settings.layout]

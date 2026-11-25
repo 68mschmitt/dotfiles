@@ -347,7 +347,6 @@ func renderRift() {
 func applyRift(_ ws: [[String: Any]], _ mode: String) {
     var cmd = anim()
     var seenWs = Set<Int>()
-    let used = max(displayIds.count, 1) * 3
     for w in ws {
         guard let index = w["index"] as? Int else { continue }
         let n = index + 1
@@ -368,7 +367,9 @@ func applyRift(_ ws: [[String: Any]], _ mode: String) {
         } else if active {
             bg = count > 0 ? c("WS_VISIBLE_BG") : c("WS_VISIBLE_EMPTY_BG")
         }
-        let draw = (index < used || count > 0) ? "on" : "off"
+        // Show a workspace only while it has windows, or while it is the one on
+        // screen (so jumping to an empty one with Cmd+N shows where you are).
+        let draw = (count > 0 || focused || active) ? "on" : "off"
         let icons = apps.map(icon(for:)).joined(separator: " ")
         cmd += ["--set", "rift.ws.\(n)", "drawing=\(draw)", "display=\(disp)", "background.drawing=on",
                 "background.color=\(bg)", "icon.color=\(col)"]
