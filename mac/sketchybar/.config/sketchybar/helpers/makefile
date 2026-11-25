@@ -6,7 +6,7 @@ BIN := bin
 EP  := event_providers
 PROVIDERS := $(BIN)/cpu_load $(BIN)/network_load $(BIN)/memory_load
 
-all: $(PROVIDERS) $(BIN)/bar_display $(BIN)/barsd $(BIN)/bar_notify
+all: $(PROVIDERS) $(BIN)/bar_display $(BIN)/barsd $(BIN)/bar_notify $(BIN)/bar_wifi
 
 $(BIN):
 	mkdir -p $(BIN)
@@ -30,7 +30,10 @@ $(BIN)/bar_notify: barsd/bar_notify.c barsd/mach.h | $(BIN)
 $(BIN)/bar_display: bar_display.swift | $(BIN)
 	swiftc -O $< -o $@ -F /System/Library/PrivateFrameworks -framework SkyLight
 
+$(BIN)/bar_wifi: bar_wifi.swift | $(BIN)
+	swiftc -O $< -o $@ -framework CoreWLAN
+
 clean:   # only this makefile's targets, not the install.sh-built agents
-	rm -f $(PROVIDERS) $(BIN)/bar_display $(BIN)/barsd $(BIN)/bar_notify
+	rm -f $(PROVIDERS) $(BIN)/bar_display $(BIN)/barsd $(BIN)/bar_notify $(BIN)/bar_wifi
 
 .PHONY: all clean
