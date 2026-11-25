@@ -41,8 +41,15 @@ media-control stream --no-diff 2>/dev/null | while IFS= read -r line; do
   fi
   __icon_map "${app:-Music}"
   if [ "$playing" = true ]; then icon=󰏤; col=$WHITE; else icon=󰐊; col=$GREY; fi
+  label="$title${artist:+ — $artist}"
+  # call mode paused it (av.sh): say so; played by hand since (not the pause's own echo) -> not ours
+  if [ -f "$STATE_DIR/call.paused_media" ]; then
+    if [ "$playing" != true ]; then label="paused for the call"
+    else read -r t 2>/dev/null < "$STATE_DIR/call.paused_media"
+      [ $(( $(date +%s) - ${t:-0} )) -gt 5 ] && rm -f "$STATE_DIR/call.paused_media"; fi
+  fi
   sketchybar $(anim) --set media drawing=on icon="$icon" icon.color="$col" \
-               label="$title${artist:+ — $artist}" label.color="$col" \
+               label="$label" label.color="$col" \
              "${art[@]}" \
              --set media.app icon="$icon_result" \
              --set media.info label="$title${artist:+ — $artist}" \

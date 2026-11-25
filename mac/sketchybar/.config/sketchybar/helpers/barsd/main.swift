@@ -183,9 +183,13 @@ func armPopup(_ item: String, after delay: Double) {
 
 // MARK: - Hover
 
+// Call mode (av.sh writes $STATE_DIR/call, then `bar_notify call ON=1|0`): badge pills turn grey (D6).
+var callMode = FileManager.default.fileExists(atPath: "\(stateDir)/call")   // main thread; survives reloads
+func badgeBase() -> String { c(callMode ? "BADGE_QUIET" : "BADGE_RED") }   // a badge's colour when not hovered
+
 func hover(_ item: String, _ on: Bool) {
     if item.hasPrefix("badge.") && !item.contains(".row.") {
-        sb(anim() + ["--set", item, "background.color=\(c(on ? "RED" : "BADGE_RED"))"])
+        sb(anim() + ["--set", item, "background.color=\(on ? c("RED") : badgeBase())"])
     } else {
         let v = on ? "on" : "off"
         sb(anim() + ["--set", item, "icon.highlight=\(v)", "label.highlight=\(v)"])
@@ -443,7 +447,8 @@ func mediaIdleCheck() {
     guard let m = readMedia(), !m.title.isEmpty, !m.playing else { pausedSince = nil; mediaHidden = false; return }
     let mt = mediaMtime()
     if pausedSince == nil || mt != pausedMtime { pausedSince = Date(); pausedMtime = mt; mediaHidden = false }
-    guard !mediaHidden, Date().timeIntervalSince(pausedSince!) >= 600, popupOpen() != "media" else { return }
+    guard !mediaHidden, Date().timeIntervalSince(pausedSince!) >= 600, popupOpen() != "media",
+          !FileManager.default.fileExists(atPath: "\(stateDir)/call.paused_media") else { return }   // "paused for the call" stays
     mediaHidden = true
     if debug { log("media paused 10 min: hiding") }
     sb(anim() + ["--set", "media", "drawing=off", "popup.drawing=off"])
@@ -490,7 +495,8 @@ func updateBadges(force: Bool = false) {
         if i <= found.count {
             let (app, label, bundle) = found[i - 1]
             writeFile("\(stateDir)/badge.\(i)", "\(app)\t\(label)\t\(bundle)\n")
-            cmd += ["--set", "badge.\(i)", "drawing=on", "icon=\(icon(for: app))", "label=\(label)"]
+            cmd += ["--set", "badge.\(i)", "drawing=on", "icon=\(icon(for: app))", "label=\(label)",
+                    "background.color=\(badgeBase())"]
         } else {
             cmd += ["--set", "badge.\(i)", "drawing=off"]
         }
@@ -660,6 +666,7 @@ func dispatch(_ env: [String: String]) {
         case "keepawake": keepAwakeTick()
         case "media": startMediaTicker(seek: Double(env["SEEK"] ?? ""))
         case "mic": audioQueue.async { micSync(deviceChange: false) }
+        case "call": callMode = env["ON"] == "1"; updateBadges(force: true)
         case "power": cachedProfile = nil; scheduleBadges(); scheduleRift()
         case "reload": cachedProfile = nil; loadRoutes(); loadColors(); attachItems(); scheduleRift(); updateBadges(force: true)
         default: break

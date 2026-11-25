@@ -9,6 +9,7 @@ export ORANGE=0xfff5a97f
 export YELLOW=0xffeed49f
 export GREEN=0xffa6da95
 export BADGE_RED=0xffe5484d
+export BADGE_QUIET=0xff494d64      # badge pills during a call (barsd callMode; packet 05 focus too)
 
 export BAR_BG=0xff181926           # solid bar under the islands
 export BAR_BORDER=0xff24273a

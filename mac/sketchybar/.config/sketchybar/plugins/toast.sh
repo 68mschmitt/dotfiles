@@ -4,6 +4,8 @@
 #   - notifications_update (sketchybar-notifications mirrors Notification Center)
 #   - `toast.sh post <app> <title> <body> <click> [icon-app]` (e.g. gh.sh)
 # The card only opens when no other popup is open (otherwise just the pill).
+# Call mode (lib.sh in_call): no card and no title, only "<app> · N new"; each toast goes to
+# held.tsv (held_log) for the catch-up card.
 # barsd hides both after SHOW seconds, pauses while hovered, 2s after leaving.
 # Click on the pill = recent notifications across apps.
 source "$HOME/.config/sketchybar/plugins/lib.sh"
@@ -22,8 +24,19 @@ wrap() { # wrap text into lines of ~52 chars (max 2), "…" if longer
       print line } }'
 }
 
+held_pill() { # app [icon-app]: N = the app's held.tsv rows since the call started
+  local start=0 n
+  IFS=$'\t' read -r start _ 2>/dev/null < "$STATE_DIR/call"
+  n=$(awk -F'\t' -v a="$1" -v s="${start:-0}" '$1 == a && $5 >= s + 0 { n++ } END { print n + 0 }' \
+        "$STATE_DIR/held.tsv" 2>/dev/null)
+  __icon_map "${2:-$1}"
+  sketchybar $(anim) --set toast drawing=on icon="$icon_result" label="$1 · ${n:-1} new"
+  "$BAR_NOTIFY" arm ITEM=toast DELAY=$SHOW
+}
+
 post() { # app title body click [icon-app]
   local app="$1" title="$2" body="$3" click="$4" iapp="${5:-$1}" short
+  if in_call; then held_log "$app" "$title" "$body" "$click"; held_pill "$app" "$iapp"; return; fi
   __icon_map "$iapp"
   short="$title"; [ ${#short} -gt 40 ] && short="${short:0:39}…"
   sketchybar $(anim) --set toast drawing=on icon="$icon_result" label="$app · $short"
@@ -80,6 +93,14 @@ echo "$when $key" > "$LAST"
 
 IFS=$'\x1f' read -r title subtitle body <<< "$(awk -F'\t' '{print $3 "\x1f" $4 "\x1f" $5}' <<< "$newest")"
 app="$(app_name "$b")"
+if in_call; then   # hold every new one (oldest first), the pill names the newest's app
+  delivered | awk -F'\t' -v t="$last_when" '$2 > t { r[++n] = $1 "\x1f" $3 "\x1f" $4 "\x1f" $5 }
+                                            END { while (n) print r[n--] }' |
+    while IFS=$'\x1f' read -r nb nt ns nbody; do
+      na="$(app_name "$nb")"; held_log "$na" "${nt}${ns:+ · $ns}" "$nbody" "open -a \"$na\""
+    done
+  held_pill "$app"; exit 0
+fi
 count="$(delivered | awk -F'\t' -v t="$last_when" '$2 > t' | wc -l | tr -d ' ')"
 [ "${count:-1}" -gt 1 ] && app="$app (+$((count - 1)))"
 post "$app" "${title}${subtitle:+ · $subtitle}" "$body" "open -a \"$(app_name "$b")\"" "$(app_name "$b")"

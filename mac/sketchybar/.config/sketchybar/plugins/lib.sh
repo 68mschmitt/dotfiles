@@ -212,3 +212,12 @@ join_url() {
 
 # in_call: call mode is on (av.sh writes $STATE_DIR/call)
 in_call() { [ -f "$STATE_DIR/call" ]; }
+
+# held_log <app> <title> <body> <click>: a toast held back during a call (packet 05: focus too)
+# -> held.tsv (app⇥title⇥body⇥click⇥epoch, mode 600, oldest first; tabs/newlines become spaces).
+held_log() {
+  local f="$STATE_DIR/held.tsv" a=("$1" "$2" "$3" "$4") i
+  for i in 0 1 2 3; do a[i]="${a[i]//$'\t'/ }"; a[i]="${a[i]//$'\n'/ }"; done
+  [ -f "$f" ] || { : > "$f"; chmod 600 "$f"; }
+  printf '%s\t%s\t%s\t%s\t%s\n' "${a[@]}" "$(date +%s)" >> "$f"
+}
