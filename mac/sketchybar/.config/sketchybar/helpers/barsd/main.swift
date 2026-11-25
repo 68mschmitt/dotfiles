@@ -6,6 +6,8 @@
 //   - Rift workspace labels + rift_state (Rift subscriptions call `bar_notify rift`)
 //   - clock/date (minute-aligned timer), front app name + per-app "last seen"
 //   - Dock badge bubbles (Accessibility, in-process, power-aware interval)
+//   - volume scroll (over volume and media) and volume_change, via CoreAudio
+//     in-process (../audio/Audio.swift)
 //   - everything else (clicks, rare events) is dispatched to the item's plugin
 //     script from ~/.cache/sketchybar/routes.tsv, with the same env vars
 //     SketchyBar would pass.
@@ -132,6 +134,9 @@ func anim() -> [String] {
     }
 }
 
+let debug = ProcessInfo.processInfo.environment["BARSD_DEBUG"] != nil
+func log(_ msg: String) { FileHandle.standardError.write("\(Date().timeIntervalSince1970) \(msg)\n".data(using: .utf8)!) }
+
 // MARK: - Scripts
 
 signal(SIGCHLD, SIG_IGN)   // auto-reap spawned scripts
@@ -231,6 +236,52 @@ func keepAwakeTick() {
     guard label != keepAwakeShown else { return }
     keepAwakeShown = label
     sb(label.isEmpty ? ["--set", "keepawake", "drawing=off"] : ["--set", "keepawake", "drawing=on", "label=\(label)"])
+}
+
+// MARK: - Volume
+
+// Scrolling over volume or media steps the default output in-process: no
+// volume.sh, no osascript per wheel tick. ±5 %, ±1 % with ⌥ (the device may
+// round to its own steps). volume_change also fires on a mute toggle, so it
+// re-reads both. Not settable (some docks/HDMI): the label stays as it is.
+// A set that moves the level blocks ~70 ms on a USB headset (reads take 0.5 ms),
+// so CoreAudio runs on audioQueue, and ticks that arrive meanwhile add up into
+// one step instead of stalling the Mach receive loop.
+let audioQueue = DispatchQueue(label: "barsd.audio", qos: .userInteractive)
+var volumeShown: VolumeState?                 // main thread; skips no-op sends
+var pendingDelta = 0, audioBusy = false       // main thread
+var lastStep = (at: 0.0, sign: 0)
+func renderVolume(_ s: VolumeState?) {
+    guard let s = s, s != volumeShown else { return }
+    volumeShown = s
+    let v = s.volume
+    let icon = s.muted || v == 0 ? "󰖁" : v >= 60 ? "󰕾" : v >= 30 ? "󰖀" : "󰕿"
+    sb(anim() + ["--set", "volume", "icon=\(icon)", "label=\(s.muted ? "muted" : "\(v)%")",
+                 "label.color=\(c(s.muted ? "RED" : "WHITE"))", "--set", "volume.slider", "slider.percentage=\(v)"])
+}
+func scrollVolume(_ env: [String: String]) {
+    guard let d = Double(env["SCROLL_DELTA"] ?? ""), d != 0 else { return }
+    let sign = d > 0 ? 1 : -1, now = CFAbsoluteTimeGetCurrent()
+    // a trackpad swipe sends a burst of events: one step per 40 ms per direction
+    if sign == lastStep.sign && now - lastStep.at < 0.04 { return }
+    lastStep = (now, sign)
+    let alt = env["MODIFIER"] == "alt" || NSEvent.modifierFlags.contains(.option)
+    pendingDelta += sign * (alt ? 1 : 5)
+    if debug { log("volume delta=\(d) mod=\(env["MODIFIER"] ?? "-") alt=\(alt) pending=\(pendingDelta) busy=\(audioBusy)") }
+    flushVolume()
+}
+func flushVolume() {
+    guard !audioBusy, pendingDelta != 0 else { return }
+    let delta = pendingDelta
+    pendingDelta = 0; audioBusy = true
+    audioQueue.async {
+        let t0 = CFAbsoluteTimeGetCurrent(), s = stepOutputVolume(delta)
+        if debug { log("volume step \(delta) -> \(s?.line ?? "not settable") in \(String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - t0) * 1000)) ms") }
+        DispatchQueue.main.async { audioBusy = false; renderVolume(s); flushVolume() }
+    }
+}
+func volumeChanged() {
+    audioQueue.async { let s = readVolume(); DispatchQueue.main.async { renderVolume(s) } }
 }
 
 // MARK: - Front app + last seen
@@ -432,10 +483,9 @@ func isPart(_ item: String, of owner: String) -> Bool {
     !owner.isEmpty && (item == owner || item.hasPrefix(owner + "."))
 }
 
-let debug = ProcessInfo.processInfo.environment["BARSD_DEBUG"] != nil
 func dispatch(_ env: [String: String]) {
     let name = env["NAME"] ?? "", sender = env["SENDER"] ?? ""
-    if debug { FileHandle.standardError.write("\(Date().timeIntervalSince1970) \(name) \(sender) open=\(popupOpen())\n".data(using: .utf8)!) }
+    if debug { log("\(name) \(sender) open=\(popupOpen())") }
     if name == "barsd" {   // internal commands from bar_notify
         switch sender {
         case "rift": scheduleRift()
@@ -468,6 +518,10 @@ func dispatch(_ env: [String: String]) {
         if popupOpen() == name { armPopup(name, after: popupClose) }
     case "mouse.clicked":
         cancelPopupTimer(); spawnScript(name, env)
+    case "mouse.scrolled" where name == "volume" || name == "media":
+        scrollVolume(env)
+    case "volume_change" where name == "volume":
+        volumeChanged()
     case "front_app_switched" where name == "front_app":
         frontApp(env["INFO"] ?? "")
     case "display_change" where name == "barsd.events":
@@ -518,6 +572,7 @@ for line in (readFile("\(stateDir)/seen.tsv") ?? "").split(separator: "\n") {
 if let app = NSWorkspace.shared.frontmostApplication?.localizedName { frontApp(app) }
 updateClock(); scheduleClock()
 updateBadges(force: true); scheduleBadges()
+audioQueue.async { _ = readVolume() }   // the first CoreAudio call sets up the HAL (~50 ms)
 riftPending = true; renderRift()
 writeFile("\(stateDir)/barsd.ready", "\(getpid())\n")
 RunLoop.main.run()

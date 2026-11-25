@@ -25,6 +25,7 @@ handle_hover() { case "$SENDER" in mouse.entered|mouse.exited|mouse.exited.globa
 POPUP_STATE="$STATE_DIR/popup_open"     # name of the open popup's owner item
 BAR_DISPLAY="$HOME/.config/sketchybar/helpers/bin/bar_display"
 BAR_NOTIFY="$HOME/.config/sketchybar/helpers/bin/bar_notify"
+BAR_VOLUME="$HOME/.config/sketchybar/helpers/bin/bar_volume"
 
 popup_current() { cat "$POPUP_STATE" 2>/dev/null; }
 
