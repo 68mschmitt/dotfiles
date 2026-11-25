@@ -44,5 +44,12 @@ case "$PCT" in
 esac
 COL=$WHITE
 [ "$PCT" -le 20 ] && COL=$RED
-grep -q 'AC Power' <<< "$BATT" && { ICON=󰂄; COL=$GREEN; }
-sketchybar --set "$NAME" drawing=on icon="$ICON" icon.color="$COL" label="${PCT}%"
+LBL=on IPAD=4   # IPAD 4 = the default icon.padding_right (sketchybarrc)
+if [[ $BATT == *"AC Power"* ]]; then
+  ICON=󰂄; COL=$GREEN
+  # full on AC (D4): >= 95 %, "charged", or "not charging" (the 80 % charge cap) -> icon only;
+  # the wider icon padding keeps the island edge from going tight. The popup still shows %.
+  [[ $PCT -ge 95 || $BATT == *"; charged"* || $BATT == *"not charging"* ]] && { LBL=off; IPAD=10; }
+fi
+sketchybar --set "$NAME" drawing=on icon="$ICON" icon.color="$COL" icon.padding_right=$IPAD \
+  label="${PCT}%" label.drawing=$LBL
