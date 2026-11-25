@@ -196,12 +196,13 @@ app_name() {
 }
 
 ##### Meetings #####
-# join_url <url>: the URL to open for a meeting link. https://teams.microsoft.com/l/… becomes
-# msteams:/l/… (opens the Teams app, no browser tab) when Teams is installed; anything else is
-# echoed unchanged. The bundle check is a fork-free test; open -Ra only when it misses.
+# join_url <url>: the URL to open for a meeting link. https://teams.microsoft.com/l/… and
+# /meet/<id>?p=… become msteams:/l/… and msteams:/meet/… (opens the Teams app, no browser tab)
+# when Teams is installed; anything else is echoed unchanged. The bundle check is a fork-free
+# test; open -Ra only when it misses.
 join_url() {
   case "$1" in
-    https://teams.microsoft.com/l/*)
+    https://teams.microsoft.com/l/*|https://teams.microsoft.com/meet/*)
       if [ -d "/Applications/Microsoft Teams.app" ] || open -Ra "Microsoft Teams" 2>/dev/null; then
         printf '%s\n' "msteams:${1#https://teams.microsoft.com}"; return 0
       fi ;;
