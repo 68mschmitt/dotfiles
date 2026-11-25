@@ -107,7 +107,8 @@ popup() {
            elif $ci == "NONE" then "r" else "y" end))
     ' "$CACHE" 2>/dev/null
     printf '󰑓\tRefresh · updated %s ago\t%s\ta\n' "$(human_age "$(jq -r .ts "$CACHE" 2>/dev/null || date +%s)")" "$refresh"
-  } | fill_popup gh.prs 18 "${1:-toggle}"
+    printf '󰌌\t⌥-click a PR: open its checks\t\tm\n'
+  } | fill_popup gh.prs 19 "${1:-toggle}"
 }
 
 case "$SENDER" in

@@ -28,7 +28,10 @@ case "$SENDER" in
     if [ "$wpower" = On ]; then wnext=off; wlabel="Turn Wi-Fi off"; else wnext=on; wlabel="Turn Wi-Fi on"; fi
     settings="open 'x-apple.systempreferences:com.apple.Network-Settings.extension'"
     { printf '%s\t%s · %s · %s\t%s\th\n' "$kicon" "$kind" "${iface:-offline}" "$rate" "$settings"
-      printf '󰩟\tIP %s   (click to copy)\tprintf %%s %s | pbcopy\tr\n' "${ip:-–}" "$ip"
+      # copy feedback: `+` keeps the popup open; row 2 (after the header) flips to "Copied", then closes
+      [ -n "$ip" ] && printf '󰩟\tIP %s   (click to copy)\t+printf %%s %s | pbcopy; sketchybar --set %s.row.2 icon=󰄬 icon.color=%s label="Copied %s"; sleep 1.2; %s/popup.sh close %s\tr\n' \
+        "$ip" "'$ip'" "$NAME" "$GREEN" "$ip" "$HOME/.config/sketchybar/plugins" "$NAME" \
+        || printf '󰩟\tIP –\t\tm\n'
       printf '󰑩\tGateway %s · DNS %s\t\tm\n' "${gw:-–}" "${dns:-–}"
       printf '󰖂\tVPN %s\t\t%s\n' "$vpn" "$vs"
       [ -n "$wdev" ] && printf '󰖩\t%s\t+networksetup -setairportpower %s %s; sleep 1; $HOME/.config/sketchybar/plugins/popup.sh close %s\ta\n' "$wlabel" "$wdev" "$wnext" "$NAME"

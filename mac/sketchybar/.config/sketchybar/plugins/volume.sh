@@ -8,9 +8,12 @@ icon_for() {
 }
 case "$SENDER" in
   volume_change|forced)
-    VOLUME="${INFO:-$(osascript -e 'output volume of (get volume settings)')}"
-    [ "$(osascript -e 'output muted of (get volume settings)')" = true ] && VOLUME=0
-    sketchybar --set "$NAME" icon="$(icon_for "$VOLUME")" label="$VOLUME%" \
+    # one osascript call: "<muted> <level>". Muted shows a red "muted"; the slider keeps the real level.
+    read -r muted VOLUME <<< "$(osascript -e 'tell (get volume settings) to return (output muted as text) & " " & output volume')"
+    case "$VOLUME" in ''|*[!0-9]*) VOLUME="${INFO:-0}" ;; esac
+    if [ "$muted" = true ]; then icon=󰖁; label=muted; lc=$RED
+    else icon="$(icon_for "$VOLUME")"; label="$VOLUME%"; lc=$WHITE; fi
+    sketchybar --set "$NAME" icon="$icon" label="$label" label.color="$lc" \
                --set volume.slider slider.percentage="$VOLUME" ;;
   mouse.scrolled)
     cur="$(osascript -e 'output volume of (get volume settings)')"
