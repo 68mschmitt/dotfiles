@@ -57,7 +57,7 @@ fi
 case "$PCT" in
   9[0-9]|100) ICON=󰁹 ;; [6-8][0-9]) ICON=󰂀 ;; [3-5][0-9]) ICON=󰁾 ;; [1-2][0-9]) ICON=󰁻 ;; *) ICON=󰂃 ;;
 esac
-COL=$WHITE
+COL=$WHITE LCOL=$WHITE
 [ "$PCT" -le 20 ] && COL=$RED
 LBL=on IPAD=4   # IPAD 4 = the default icon.padding_right (sketchybarrc)
 if [[ $BATT == *"AC Power"* ]]; then
@@ -66,5 +66,11 @@ if [[ $BATT == *"AC Power"* ]]; then
   # the wider icon padding keeps the island edge from going tight. The popup still shows %.
   [[ $PCT -ge 95 || $BATT == *"; charged"* || $BATT == *"not charging"* ]] && { LBL=off; IPAD=10; }
 fi
+# plug-in warning (meeting.sh): orange while a long meeting it warned about is near or running
+if [[ $BATT != *"AC Power"* ]] && [ "$PCT" -le 25 ]; then
+  for f in "$STATE_DIR"/battwarn.*; do
+    [ -f "$f" ] && read -r e < "$f" && [ "${e:-0}" -gt "$(date +%s)" ] && { COL=$ORANGE LCOL=$ORANGE; break; }
+  done
+fi
 sketchybar --set "$NAME" drawing=on icon="$ICON" icon.color="$COL" icon.padding_right=$IPAD \
-  label="${PCT}%" label.drawing=$LBL
+  label="${PCT}%" label.color="$LCOL" label.drawing=$LBL

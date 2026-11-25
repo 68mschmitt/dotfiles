@@ -209,3 +209,6 @@ join_url() {
   esac
   printf '%s\n' "$1"
 }
+
+# in_call: call mode is on (av.sh writes $STATE_DIR/call)
+in_call() { [ -f "$STATE_DIR/call" ]; }
