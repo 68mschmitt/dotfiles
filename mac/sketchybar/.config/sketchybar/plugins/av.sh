@@ -7,7 +7,7 @@
 # `call` (start⇥event title; lib.sh in_call: toast.sh holds toasts), greys the badges
 # (bar_notify call, D6) and pauses playing media (call.paused_media). It ends 30 s after mic and
 # camera are both off (call.off_pending holds the debounce's token; Teams flips devices when
-# joining); media resumes only if call mode paused it (D4).
+# joining); media resumes only if call mode paused it (D4), and catchup.sh lists what was held.
 #   av.sh end <token>   the debounce firing (spawned below)
 source "$HOME/.config/sketchybar/plugins/lib.sh"
 SELF="$HOME/.config/sketchybar/plugins/av.sh"
@@ -27,15 +27,18 @@ call_on() { # <now> <event title>
   fi
 }
 
-call_off() {
+call_off() { # <end: when mic and camera went off>, then the catch-up card of what was held
+  local start="" title=""
+  IFS=$'\t' read -r start title 2>/dev/null < "$CALL"   # before the rm
   rm -f "$CALL" "$PENDING"
   "$BAR_NOTIFY" call ON=0
   if [ -f "$PAUSED" ]; then rm -f "$PAUSED"; media-control play 2>/dev/null; fi
+  "$HOME/.config/sketchybar/plugins/catchup.sh" "$start" "$1" "$title"
 }
 
 if [ "$1" = end ]; then   # debounce fired: only if no MIC/CAM=on cancelled it (or re-armed it)
   tok=""; read -r tok 2>/dev/null < "$PENDING"
-  [ -n "$2" ] && [ "$tok" = "$2" ] && in_call && call_off
+  [ -n "$2" ] && [ "$tok" = "$2" ] && in_call && call_off "$tok"
   exit 0
 fi
 

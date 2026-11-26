@@ -99,7 +99,8 @@ popup_header() { printf '%s\n󰔟\tloading…\t\tm\n' "$3" | fill_popup "$1" "$2
 # Fill popup rows <parent>.row.1..N from stdin, one row per line:
 #   icon<TAB>label<TAB>click<TAB>style
 # style: h header | s section | r row (default) | m muted | a action |
-#        g/y/x green/yellow/red status. A click starting with "+" keeps the
+#        g/y/x green/yellow/red status; append @ for an app-font icon (r@,
+#        icon = ":slack:" from __icon_map). A click starting with "+" keeps the
 # popup open (e.g. to watch a toggle take effect); otherwise it closes.
 # Modes: toggle (close if open, else fill + open) | on (fill + open) |
 #        keep (refresh the rows of an open popup; no-op when it is closed).
@@ -109,9 +110,10 @@ popup_header() { printf '%s\n󰔟\tloading…\t\tm\n' "$3" | fill_popup "$1" "$2
 ROW_PROPS=(drawing=on icon.font="Hack Nerd Font:Bold:14.0" label.font="Hack Nerd Font:Regular:13.0"
            icon.padding_left=10 label.padding_right=12 background.height=24 scroll_texts=off
            mach_helper=git.felix.barsd)
-row_style() { # sets STYLE=(...) for a style letter
-  local f="Hack Nerd Font" ic=$WHITE lc=$WHITE font=Regular size=13.0
-  case "$1" in
+row_style() { # sets STYLE=(...) for a style letter; a trailing @ (e.g. r@) = app-font icon (__icon_map ligature)
+  local f="Hack Nerd Font" ic=$WHITE lc=$WHITE font=Regular size=13.0 ifont="Hack Nerd Font:Bold:14.0"
+  [ "${1: -1}" = @ ] && ifont="sketchybar-app-font:Regular:14.0"
+  case "${1%@}" in
     h) ic=$ACCENT; font=Bold ;;
     s) ic=$GREY; lc=$GREY; font=Bold; size=11.0 ;;
     m) ic=$GREY; lc=$GREY; size=12.0 ;;
@@ -120,7 +122,7 @@ row_style() { # sets STYLE=(...) for a style letter
     y) ic=$YELLOW ;;
     x) ic=$RED ;;
   esac
-  STYLE=(icon.color="$ic" label.color="$lc" label.font="$f:$font:$size")
+  STYLE=(icon.font="$ifont" icon.color="$ic" label.color="$lc" label.font="$f:$font:$size")
 }
 
 row_extra() { # parent -> extra row properties registered by add_rows
@@ -166,6 +168,9 @@ fill_popup() {
   [ ${#args[@]} -gt 0 ] && sketchybar "${args[@]}"
   case "$mode" in on|toggle) popup_open "$parent" ;; esac
 }
+
+# fit <var> <n>: cut $var to n chars, ending in an ellipsis (no fork)
+fit() { local s="${!1}"; [ ${#s} -gt $2 ] || return 0; s="${s:0:$(($2 - 1))}"; printf -v "$1" '%s…' "${s% }"; }
 
 # meter <percent> [width]: text progress bar, e.g. "▰▰▰▱▱▱▱▱▱▱"
 meter() {

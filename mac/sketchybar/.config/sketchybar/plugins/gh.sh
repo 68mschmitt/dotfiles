@@ -53,7 +53,7 @@ status_row() {
 }
 
 # announce <old> <new>: new review requests and CI state changes on your PRs
-# become a notification card (first event shown, "+N" for the rest).
+# become a notification card (first event shown, "+N" for the rest; in a call each one is held).
 announce() {
   local events
   events="$(jq -r --slurpfile old "$1" '
@@ -73,6 +73,11 @@ announce() {
     | join("\u001f")' "$2" 2>/dev/null)"
   [ -n "$events" ] || return 0
   local n title body url
+  if in_call; then   # held one by one: the catch-up card (catchup.sh) lists GitHub events singly
+    while IFS=$'\x1f' read -r title body url; do
+      "$HOME/.config/sketchybar/plugins/toast.sh" post "GitHub" "$title" "$body" "open $url" "GitHub Desktop"
+    done <<< "$events"; return 0
+  fi
   n=$(printf '%s\n' "$events" | wc -l | tr -d ' ')
   IFS=$'\x1f' read -r title body url <<< "$(printf '%s\n' "$events" | head -1)"
   [ "$n" -gt 1 ] && title="$title (+$((n - 1)))"

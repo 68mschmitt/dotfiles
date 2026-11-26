@@ -154,7 +154,7 @@ sketchybar --add item meeting center \
                  icon.padding_right=8 \
            --add bracket meeting_island meeting av.mic av.cam --set meeting_island "${island[@]}"
 route meeting meeting.sh; route av.mic av.sh
-add_rows meeting 6   # join card (meeting.sh SENDER=nudge)
+add_rows meeting 8   # join card (meeting.sh SENDER=nudge, 6), catch-up card (catchup.sh, 8)
 
 # Notification bubbles: one red pill (app icon + count) per app with a Dock
 # badge, on every monitor (filled by barsd). Click = preview of that app's
