@@ -66,13 +66,14 @@ done < <(awk -F'\t' -v s="$SLEPT" -v n="$NOW" -v off="$offs" '
 [ $missed = 0 ] && add 󰃰 "No meetings missed" "" g
 
 # a focus block that ended while away (focus.done = start⇥end⇥source)
-if [ -f "$STATE_DIR/focus.done" ] && IFS=$'\t' read -r ds de _ < "$STATE_DIR/focus.done" &&
+if [ -f "$STATE_DIR/focus.done" ] && IFS=$'\t' read -r ds de dsrc < "$STATE_DIR/focus.done" &&
    [[ $ds =~ ^[0-9]+$ && $de =~ ^[0-9]+$ ]] && [ "$de" -le $((NOW + 5)) ] &&
    { [ -n "$FOCUS_END" ] || [ "$de" -ge "$SLEPT" ]; }; then
   hn=$(awk -F'\t' -v f="$ds" -v t="$de" '$5 >= f + 0 && $5 <= t + 0 { n++ } END { print n + 0 }' \
          "$STATE_DIR/held.tsv" 2>/dev/null)
-  if [ "${hn:-0}" -gt 0 ]; then add 󰗠 "Focus block ended while away · $hn held" "$PLUGINS/focus.sh digest" r
-  else add 󰗠 "Focus block ended while away · nothing held" "" m; fi
+  w="Focus block" i=󰗠; [ "$dsrc" = macos ] && w="macOS Focus" i=󰖔   # (barsd follows a macOS Focus too)
+  if [ "${hn:-0}" -gt 0 ]; then add $i "$w ended while away · $hn held" "$PLUGINS/focus.sh digest" r
+  else add $i "$w ended while away · nothing held" "" m; fi
 fi
 
 # GitHub: what changed since the snapshot (only when gh.json was rewritten after it)

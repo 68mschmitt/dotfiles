@@ -282,6 +282,74 @@ func finishFocus(_ f: FocusBlock) {
     var env = ["NAME": "clock", "SENDER": "focus_end"]
     if awaySince() != nil || awayTimer != nil { env["AWAY"] = "1"; awayFocusHeld = true }
     spawnScript("clock", env)
+    if f.source == "manual" { macFocusCheck() }   // a macOS Focus still on: its window starts now
+}
+
+// MARK: - macOS Focus (packet 05 #41, D4 option A)
+
+// While any macOS Focus is on (Do Not Disturb, Work, …) the bar acts as in a block: barsd
+// writes focus = "<start>⇥0⇥macos" (moon + "· Focus", toasts held, badges grey); when it turns
+// off, finishFocus (focus.done + the digest, or the away card's row while away). The source is
+// ~/Library/DoNotDisturb/DB/Assertions.json: data[0].storeAssertionRecords = the active
+// assertions (the key is absent when off). macOS replaces the file (new inode) on each toggle,
+// so a vnode source on the directory (.write) sees it: no polling, no fork, 0.3 s debounce.
+// A manual block wins (never overwritten); when it ends during a macOS Focus, a macos window
+// starts there. barsd only reads the Focus state, never sets it (05 D5). The directory is
+// TCC-protected: without Full Disk Access for sketchybar (barsd's responsible process) the open
+// fails with EPERM. Unwatchable, unreadable or unparseable: treated as off, and focus_sync says
+// why ("watch" when live; focus.sh shows its "Same rules" row only then), logged once per change.
+// Tests: BARSD_DND_DB=<dir> watches a fixture dir instead (sketchybar --reload restores).
+let dndDir = ProcessInfo.processInfo.environment["BARSD_DND_DB"] ?? "\(home)/Library/DoNotDisturb/DB"
+let focusSyncFile = "\(stateDir)/focus_sync"
+var dndSource: DispatchSourceFileSystemObject?, dndCheck: DispatchWorkItem?   // main thread
+func focusSync(_ s: String) {   // the file keeps the last status across restarts: no log per reload
+    guard readFile(focusSyncFile) != s + "\n" else { return }
+    writeFile(focusSyncFile, s + "\n")
+    if s != "watch" { log("macos focus: \(s)") }
+}
+
+// nil = unreadable; since = the earliest active assertion's start (Unix epoch)
+func macFocusState() -> (on: Bool, since: Double?)? {
+    guard let d = FileManager.default.contents(atPath: "\(dndDir)/Assertions.json"),
+          let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+          let data = j["data"] as? [Any] else { return nil }
+    let recs = (data.first as? [String: Any])?["storeAssertionRecords"] as? [Any] ?? []
+    let starts = recs.compactMap { (($0 as? [String: Any])?["assertionStartDateTimestamp"] as? NSNumber)?.doubleValue }
+    return (!recs.isEmpty, starts.min().map { $0 + 978_307_200 })   // reference date (2001) -> Unix
+}
+func macFocusCheck() {
+    let st = macFocusState()
+    if dndSource != nil { focusSync(st == nil ? "off (\(dndDir)/Assertions.json unreadable or unparseable)" : "watch") }
+    let on = st?.on ?? false
+    if debug { log("macos focus: \(on ? "on" : "off")") }
+    loadFocus()
+    if on, focus == nil {
+        // not before the last finished window's end: its digest already listed those rows
+        let now = Date().timeIntervalSince1970
+        let last = readFile("\(stateDir)/focus.done").flatMap { s in s.split(separator: "\t").dropFirst().first.flatMap { Double($0) } } ?? 0
+        writeFile(focusFile, "\(Int(min(now, max(st?.since ?? now, last))))\t0\tmacos\n")
+        focusChanged()
+    } else if !on, let f = focus, f.source == "macos" {
+        finishFocus(f)
+    }
+}
+func startMacFocusWatch() {
+    let fd = open(dndDir, O_EVTONLY)
+    guard fd >= 0 else {
+        focusSync("off (cannot watch \(dndDir): \(String(cString: strerror(errno))); needs Full Disk Access)")
+        macFocusCheck(); return   // a macos window left from before ends
+    }
+    let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+    src.setEventHandler {
+        dndCheck?.cancel()
+        let work = DispatchWorkItem { dndCheck = nil; macFocusCheck() }
+        dndCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+    src.setCancelHandler { close(fd) }
+    src.resume()
+    dndSource = src
+    macFocusCheck()
 }
 
 // MARK: - Away (packet 05 #40, D6)
@@ -1540,7 +1608,7 @@ func dispatch(_ env: [String: String]) {
         case "call": callMode = env["ON"] == "1"; updateBadges(force: true)
         case "focus": focusChanged()   // focus.sh start / extend / stop
         case "power": cachedProfile = nil; scheduleBadges(); scheduleRift(); scheduleSqueeze(after: 0.6)
-        case "reload": cachedProfile = nil; loadRoutes(); loadColors(); loadAwayMin(); attachItems(); scheduleRift(); focusChanged()
+        case "reload": cachedProfile = nil; loadRoutes(); loadColors(); loadAwayMin(); attachItems(); scheduleRift(); focusChanged(); macFocusCheck()
             scheduleSqueeze(after: 0.6)
         case "squeeze": scheduleSqueeze(after: 0.6)   // a plugin widened an item (held pill, …)
         case "app": appAction(env)   // front_app.sh: Hide / Quit rows
@@ -1602,7 +1670,8 @@ func dispatch(_ env: [String: String]) {
     case "system_will_sleep" where name == "barsd.events":
         awayBegin()
     case "system_woke" where name == "barsd.events":
-        focusChanged(redraw: false); updateClock(); updateBadges(force: true); scheduleRift()
+        focusChanged(redraw: false); macFocusCheck()   // before awayEnd: an off while asleep folds in
+        updateClock(); updateBadges(force: true); scheduleRift()
         if !screenLocked() { awayEnd() }   // still locked: the unlock ends the away period
     case "forced" where name == "barsd.events":
         updateClock(); updateBadges(force: true); scheduleRift()
@@ -1648,6 +1717,7 @@ for line in (readFile("\(stateDir)/seen.tsv") ?? "").split(separator: "\n") {
 if let app = NSWorkspace.shared.frontmostApplication?.localizedName { frontApp(app) }
 startAwayWatch()   // before focusChanged: a block due while locked folds into the away card
 focusChanged(redraw: false); updateClock(); scheduleClock()
+startMacFocusWatch()   // after startAwayWatch, like focusChanged
 updateBadges(force: true); scheduleBadges()
 squeezeStart()
 startAudioWatch()

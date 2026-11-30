@@ -14,6 +14,8 @@
 # either: focus.digest_pending (start⇥end) makes catchup.sh's card cover the block too.
 # A block that ends while away (asleep or locked: barsd passes AWAY=1) is a row on the away
 # card (away.sh) instead.
+# A macOS Focus (05 #41): barsd writes focus with source macos while one is on (moon, toasts
+# held) and ends it like a block when it turns off: same digest. A manual block wins.
 # State: $STATE_DIR/focus = start⇥end⇥source (manual; macos = a macOS Focus, end 0);
 # focus.done (barsd) = the last finished block, same format.
 source "$HOME/.config/sketchybar/plugins/lib.sh"
@@ -30,9 +32,9 @@ write_focus() { # start end: atomic for barsd, then tell it
   "$BAR_NOTIFY" focus
 }
 
-# hm <var> <epoch>: local "h:mm AM" of a time later today/tomorrow, no fork
+# hm <var> <epoch>: local "h:mm AM" of a time within a day of now, no fork
 hm() {
-  local m=$(( (10#$H * 3600 + 10#$M * 60 + 10#$S + $2 - now) / 60 % 1440 )) ap=AM
+  local m=$(( ((10#$H * 3600 + 10#$M * 60 + 10#$S + $2 - now) % 86400 + 86400) % 86400 / 60 )) ap=AM
   [ $m -ge 720 ] && ap=PM
   printf -v "$1" '%d:%02d %s' $(( (m / 60 + 11) % 12 + 1 )) $((m % 60)) "$ap"
 }
@@ -46,6 +48,12 @@ menu() {
     printf '󰂛\t%s held so far\t%s\tr\n' "${held:-0}" "$t"
     printf '󰐕\t+15 min\t%s extend 15\ta\n' "$PLUGINS/focus.sh"
     printf '󰓛\tEnd now\t+%s stop\ta\n' "$PLUGINS/focus.sh"   # +: the digest takes the popup over
+  elif [ "$src" = macos ] && [[ $start =~ ^[0-9]+$ ]]; then   # barsd follows it: no lengths, no End
+    hm t "$start"                                              # (the bar never sets a Focus, 05 D5)
+    printf '󰖔\tmacOS Focus · since %s\t\th\n' "$t"
+    held=$(held_count "$start"); t=""; [ "${held:-0}" -gt 0 ] && t="+$PLUGINS/focus.sh held"
+    printf '󰂛\t%s held so far\t%s\tr\n' "${held:-0}" "$t"
+    printf '󰗠\tThe digest shows when it turns off\t\tm\n'
   else
     printf '󰓾\tFocus block\t\th\n'
     for n in 25 50 90; do
@@ -66,7 +74,9 @@ menu() {
     for b in "${FOCUS_VIP_APPS[@]}"; do apps+="${apps:+ or }$(app_name "$b")"; done
     printf '󰍡\tDirect messages from %s in %s\t\tg\n' "$vip" "$apps"
   fi
-  # phase 8 (macOS Focus sync) adds 󰖔 "Same rules when a macOS Focus is on" (m) once it's true
+  # only while barsd can follow it (focus_sync = watch; else it says why, e.g. no Full Disk Access)
+  t=""; [ -f "$STATE_DIR/focus_sync" ] && read -r t < "$STATE_DIR/focus_sync"
+  [ "$t" = watch ] && printf '󰖔\tSame rules when a macOS Focus is on\t\tm\n'
   printf '󰃭\tAgenda\tNAME=date SENDER=mouse.clicked %s\ta\n' "$PLUGINS/agenda.sh"
 }
 
@@ -127,11 +137,12 @@ render() {
   card_end "$all"
 }
 
-# the last finished block (focus.done) -> ds de, false when there is none
-done_block() { ds="" de=""; [ -f "$DONE" ] && IFS=$'\t' read -r ds de _ < "$DONE"; [[ $ds =~ ^[0-9]+$ && $de =~ ^[0-9]+$ ]]; }
+# the last finished block or macOS Focus window (focus.done) -> ds de dsrc, false when there is none
+done_block() { ds="" de="" dsrc=""; [ -f "$DONE" ] && IFS=$'\t' read -r ds de dsrc < "$DONE"; [[ $ds =~ ^[0-9]+$ && $de =~ ^[0-9]+$ ]]; }
 show_digest() { # mode: the finished block's digest (after gather "$ds" "$de") on the clock popup
   local d; card_dur d $((de - ds))
-  render 󰗠 "Focus done · $d · $HN held" | fill_popup clock $MAX "$1"
+  if [ "$dsrc" = macos ]; then render 󰖔 "macOS Focus off · $d · $HN held"
+  else render 󰗠 "Focus done · $d · $HN held"; fi | fill_popup clock $MAX "$1"
 }
 hide_pill() { in_focus || sketchybar $(anim) --set held drawing=off; }   # a new block keeps its own
 
