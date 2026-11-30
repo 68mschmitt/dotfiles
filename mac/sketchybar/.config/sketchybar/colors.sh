@@ -18,6 +18,7 @@ export ISLAND_BORDER=0xff363a4f
 export POPUP_BG=0xf5181926
 export POPUP_BORDER=0xff363a4f
 export HOVER=$ACCENT
+export FOCUS_RING=$ACCENT         # focus block ring on the clock (barsd, packet 05)
 
 export WS_FOCUSED_BG=$ACCENT       # focused workspace with windows
 export WS_FOCUSED_EMPTY_BG=0x608aadf4

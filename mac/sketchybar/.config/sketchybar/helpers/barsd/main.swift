@@ -202,13 +202,82 @@ func hover(_ item: String, _ on: Bool) {
     }
 }
 
-// MARK: - Clock
+// MARK: - Clock and focus blocks (packet 05)
+
+// plugins/focus.sh writes $STATE_DIR/focus = "start⇥end⇥source" (source manual; macos =
+// a macOS Focus with end 0) and sends `bar_notify focus`. The clock shows a ring that
+// fills in 8 steps plus the minutes left, redrawn on the minute timer (no fork). At the
+// end (a one-shot wall-clock timer, re-armed on focus/wake/reload) barsd writes
+// focus.done, removes focus, shows "· done" for 60 s and spawns focus.sh (focus_end).
+struct FocusBlock { let start: Double, end: Double, source: String }
+var focus: FocusBlock?   // main thread
+var focusDoneUntil = 0.0
+var focusEndTimer: DispatchWorkItem?, focusDoneTimer: DispatchWorkItem?
+let focusFile = "\(stateDir)/focus"
+let ringGlyphs = ["\u{F0130}"] + (0..<8).map { String(UnicodeScalar(0xF0A9E + $0)!) }   // outline, slice_1…8
+
+func loadFocus() {
+    focus = nil
+    guard let s = readFile(focusFile) else { return }
+    let f = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t").map(String.init)
+    if f.count == 3, let a = Double(f[0]), let b = Double(f[1]),
+       (f[2] == "manual" && b > a) || (f[2] == "macos" && b == 0) {
+        focus = FocusBlock(start: a, end: b, source: f[2])
+    } else {   // malformed: treat as off
+        log("focus: malformed state file, removed")
+        try? FileManager.default.removeItem(atPath: focusFile)
+    }
+}
+// Re-read the file and (re)arm the end timer; a block that is due ends now.
+func focusChanged(redraw: Bool = true) {
+    loadFocus()
+    focusEndTimer?.cancel(); focusEndTimer = nil
+    if let f = focus {
+        focusDoneUntil = 0
+        if f.source == "manual" {
+            let left = f.end - Date().timeIntervalSince1970
+            if left <= 0.25 { finishFocus(f); return }
+            let work = DispatchWorkItem { focusChanged() }   // re-reads: an extend may have landed
+            focusEndTimer = work
+            DispatchQueue.main.asyncAfter(wallDeadline: .now() + left, execute: work)   // wall clock: fires on wake
+        }
+    }
+    if redraw { renderClock(); updateBadges(force: true) }
+}
+func finishFocus(_ f: FocusBlock) {
+    let now = Date().timeIntervalSince1970
+    writeFile("\(stateDir)/focus.done", "\(Int(f.start))\t\(Int(f.end > 0 ? f.end : now))\t\(f.source)\n")
+    try? FileManager.default.removeItem(atPath: focusFile)
+    focus = nil
+    focusDoneUntil = now + 60
+    focusDoneTimer?.cancel()
+    let done = DispatchWorkItem { focusDoneUntil = 0; renderClock() }
+    focusDoneTimer = done
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: done)
+    renderClock(); updateBadges(force: true)
+    spawnScript("clock", ["NAME": "clock", "SENDER": "focus_end"])   // rare: the digest (phase 3)
+}
 
 let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
 let dateFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "EEE MMM d"; return f }()
+func renderClock() {
+    let now = Date(), t = now.timeIntervalSince1970, time = timeFmt.string(from: now)
+    var icon = "", color = c("WHITE"), pad = 4, label = time   // off: the plain clock (sketchybarrc defaults)
+    if let f = focus {
+        color = c("FOCUS_RING"); pad = 6
+        if f.source == "macos" { icon = "\u{F0594}"; label = "\(time) · Focus" }
+        else {
+            icon = ringGlyphs[max(0, min(8, Int(floor((t - f.start) / (f.end - f.start) * 8))))]
+            label = "\(time) · \(max(1, Int(ceil((f.end - t) / 60))))m"
+        }
+    } else if t < focusDoneUntil {
+        icon = "\u{F0AA5}"; color = c("GREEN"); pad = 6; label = "\(time) · done"
+    }
+    sb(["--set", "clock", "icon=\(icon)", "icon.color=\(color)", "icon.padding_left=\(pad)", "label=\(label)",
+        "--set", "date", "label=\(dateFmt.string(from: now))"])
+}
 func updateClock() {
-    let now = Date()
-    sb(["--set", "clock", "label=\(timeFmt.string(from: now))", "--set", "date", "label=\(dateFmt.string(from: now))"])
+    renderClock()
     keepAwakeTick()
     mediaIdleCheck()
 }
@@ -1103,8 +1172,9 @@ func dispatch(_ env: [String: String]) {
         case "media": startMediaTicker(seek: Double(env["SEEK"] ?? ""))
         case "mic": audioQueue.async { micSync(deviceChange: false) }
         case "call": callMode = env["ON"] == "1"; updateBadges(force: true)
+        case "focus": focusChanged()   // focus.sh start / extend / stop
         case "power": cachedProfile = nil; scheduleBadges(); scheduleRift()
-        case "reload": cachedProfile = nil; loadRoutes(); loadColors(); attachItems(); scheduleRift(); updateBadges(force: true)
+        case "reload": cachedProfile = nil; loadRoutes(); loadColors(); attachItems(); scheduleRift(); focusChanged()
         case "app": appAction(env)   // front_app.sh: Hide / Quit rows
         case "send":   // front_app.sh: send rows (MODIFIER=alt = stay)
             if !settling, let n = Int(env["WS"] ?? ""), (1...9).contains(n), let w = env["WIN"], Int(w) != nil {
@@ -1162,7 +1232,7 @@ func dispatch(_ env: [String: String]) {
         if displayIds != before || settling { beginSettle() }
         scheduleRift()
     case "system_woke" where name == "barsd.events":
-        updateClock(); updateBadges(force: true); scheduleRift()
+        focusChanged(redraw: false); updateClock(); updateBadges(force: true); scheduleRift()
     case "forced" where name == "barsd.events":
         updateClock(); updateBadges(force: true); scheduleRift()
     default:
@@ -1205,7 +1275,7 @@ for line in (readFile("\(stateDir)/seen.tsv") ?? "").split(separator: "\n") {
     let f = line.split(separator: "\t"); if f.count == 2, let t = Int(f[1]) { seen[String(f[0])] = t }
 }
 if let app = NSWorkspace.shared.frontmostApplication?.localizedName { frontApp(app) }
-updateClock(); scheduleClock()
+focusChanged(redraw: false); updateClock(); scheduleClock()
 updateBadges(force: true); scheduleBadges()
 startAudioWatch()
 riftPending = true; renderRift()

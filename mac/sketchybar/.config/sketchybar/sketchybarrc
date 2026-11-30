@@ -142,10 +142,11 @@ sketchybar --add item date center \
            --subscribe date "${popup_owner[@]}" \
            --add item clock center \
            --set clock icon= label.padding_right=10 \
-           --subscribe clock mouse.clicked "${hover[@]}" \
+           --subscribe clock "${popup_owner[@]}" \
            --add bracket datetime date clock --set datetime "${island[@]}"
-route date agenda.sh; route clock clock.sh
-add_rows date 14 label.max_chars=80
+# clock: barsd draws the time and the focus ring; left-click = focus menu, right-click = agenda
+route date agenda.sh; route clock focus.sh
+add_rows date 14 label.max_chars=80; add_rows clock 16 label.max_chars=72
 
 sketchybar --add item meeting center \
            --set meeting "${MAIN[@]}" drawing=off updates=on update_freq=30 icon=󰃰 icon.padding_left=10 \
@@ -339,7 +340,7 @@ sketchybar --add item power right \
 # off the screen edge.
 align=()
 for it in battery volume network disk memory cpu ai gh.prs media; do align+=(--set "$it" popup.align=right); done
-for it in date meeting toast badge.1 badge.2 badge.3 badge.4 badge.5 badge.6; do align+=(--set "$it" popup.align=center); done
+for it in date clock meeting toast badge.1 badge.2 badge.3 badge.4 badge.5 badge.6; do align+=(--set "$it" popup.align=center); done
 sketchybar "${align[@]}"
 
 ##### Start #####
