@@ -161,7 +161,7 @@ func spawnScript(_ item: String, _ env: [String: String]) {
 
 // MARK: - Popup auto-close
 
-var popupTimer: DispatchWorkItem?
+var popupTimer: DispatchWorkItem?, popupTimerItem = ""   // main thread
 func popupOpen() -> String {
     (readFile("\(stateDir)/popup_open") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 }
@@ -171,6 +171,7 @@ func removeRows(_ item: String) -> [String] {
 func cancelPopupTimer() { popupTimer?.cancel(); popupTimer = nil }
 func armPopup(_ item: String, after delay: Double) {
     cancelPopupTimer()
+    popupTimerItem = item
     let work = DispatchWorkItem {
         let open = popupOpen() == item
         guard open || item == "toast" else { return }
@@ -723,8 +724,11 @@ func applyRift(_ ws: [[String: Any]], _ mode: String) {
         // screen (so jumping to an empty one with Cmd+N shows where you are).
         let draw = (count > 0 || focused || active) ? "on" : "off"
         let icons = wsLabel(apps)
+        // HOVER is the focused pill's fill: hovering it (now common, to peek) would blank its text
+        let hl = focused && count > 0 ? col : c("HOVER")
         cmd += ["--set", "rift.ws.\(n)", "drawing=\(draw)", "display=\(disp)", "background.drawing=on",
-                "background.color=\(bg)", "icon.color=\(marks.contains(n) && !focused ? markColor() : col)"]
+                "background.color=\(bg)", "icon.color=\(marks.contains(n) && !focused ? markColor() : col)",
+                "icon.highlight_color=\(hl)", "label.highlight_color=\(hl)"]
         cmd += icons.isEmpty ? ["label=", "label.drawing=off"]
                              : ["label=\(icons)", "label.drawing=on", "label.color=\(col)"]
     }
@@ -743,6 +747,7 @@ func applyRift(_ ws: [[String: Any]], _ mode: String) {
     sb(cmd)
     lastWs = ws; lastMode = mode; lastWsAt = Date()
     logFocus(ws)
+    refreshPeek()
 }
 
 // MARK: - Workspace gestures (scroll, left/right click on rift.ws.N)
@@ -843,6 +848,7 @@ func switchWorkspace(_ n: Int) {
 // the last notch), since the query lags behind the switches.
 var scrollStepAt = 0.0, scrollLastAt = 0.0, scrollTarget: (disp: String, n: Int)?   // main thread
 func scrollWorkspace(_ name: String, _ env: [String: String]) {
+    dropPeek()
     let now = CFAbsoluteTimeGetCurrent(), quiet = now - scrollLastAt >= 1
     scrollLastAt = now
     guard !settling, now - scrollStepAt >= 0.25, let d = Double(env["SCROLL_DELTA"] ?? ""), d != 0,
@@ -880,6 +886,7 @@ func clickWorkspace(_ name: String, _ env: [String: String]) {
     guard let n = Int(name.dropFirst("rift.ws.".count)), (1...9).contains(n) else { return }
     if debug { log("click \(name) BUTTON=\(env["BUTTON"] ?? "-") MODIFIER=\(env["MODIFIER"] ?? "-")") }
     scrollTarget = nil
+    dropPeek()
     switch env["BUTTON"] {
     case "left":
         switchWorkspace(n)
@@ -893,6 +900,128 @@ func clickWorkspace(_ name: String, _ env: [String: String]) {
     default:
         break
     }
+}
+
+// 20 · Hover peek (D6): resting 450 ms on a workspace with windows opens a
+// popup listing them, built from lastWs (no rift-cli, no fork; Rift pushes
+// every window change, and an open peek re-renders with the next query).
+// With a peek open, entering another workspace closes it at once and opens
+// that one after 120 ms. Rows exist only while it is open (as fill_popup);
+// popup_open names it, so the shared 2 s auto-close and lib.sh treat it like
+// any popup. Never over another popup, while displays settle, or on a display
+// without the active menu bar (SketchyBar would draw it on the wrong screen).
+@_silgen_name("SLSCopyActiveMenuBarDisplayIdentifier")
+func SLSCopyActiveMenuBarDisplayIdentifier(_ cid: Int32) -> CFString?
+struct PeekRow: Equatable { var icon, label, iconFont, iconColor, labelColor, labelFont: String; var window: String? }
+var peekTimer: DispatchWorkItem?, peekPending = ""   // main thread
+var peekShown: (n: Int, rows: [PeekRow])?            // the open peek, for in-place refreshes
+var peekRows: [String: (n: Int, window: String)] = [:]   // row item -> workspace, window id JSON
+let peekRowProps = ["drawing=on", "icon.padding_left=10", "label.padding_right=12", "background.height=24",
+                    "scroll_texts=off", "mach_helper=\(BARSD_SERVICE)"]   // lib.sh ROW_PROPS
+
+func peekItem() -> String? { let o = popupOpen(); return o.hasPrefix("rift.ws.") ? o : nil }
+func cancelPeek() { peekTimer?.cancel(); peekTimer = nil; peekPending = "" }
+func closePeek(_ item: String) {
+    sb(["--set", item, "popup.drawing=off"] + removeRows(item))
+    if popupOpen() == item { try? FileManager.default.removeItem(atPath: "\(stateDir)/popup_open") }
+    peekShown = nil
+}
+// Clicks and scroll steps on the island close the peek (it would go stale).
+func dropPeek() { cancelPeek(); if let o = peekItem() { closePeek(o) } }
+
+func peekEnter(_ name: String) {
+    cancelPeek()
+    let open = popupOpen(), swap = open.hasPrefix("rift.ws.")
+    guard open.isEmpty || swap, open != name, let n = Int(name.dropFirst("rift.ws.".count)) else { return }
+    if swap { closePeek(open) }
+    guard !settling, lastWs.contains(where: { wsNumber($0) == n && !windows($0).isEmpty }) else { return }
+    let work = DispatchWorkItem { openPeek(n) }
+    peekTimer = work; peekPending = name
+    DispatchQueue.main.asyncAfter(deadline: .now() + (swap ? 0.12 : 0.45), execute: work)
+}
+func openPeek(_ n: Int) {
+    peekTimer = nil; peekPending = ""
+    let item = "rift.ws.\(n)", open = popupOpen()
+    guard !settling, open.isEmpty || open.hasPrefix("rift.ws."),
+          let w = lastWs.first(where: { wsNumber($0) == n }), !windows(w).isEmpty else { return }
+    let active = (SLSCopyActiveMenuBarDisplayIdentifier(SLSMainConnectionID()) as String? ?? "").uppercased()
+    let disp = (w["display_uuid"] as? String ?? "").uppercased()
+    if debug { log("peek \(item) display=\(disp.prefix(8)) active=\(active.prefix(8)) age=\(Int(Date().timeIntervalSince(lastWsAt)))s") }
+    guard !active.isEmpty, active == disp else { return }
+    if !open.isEmpty && open != item { closePeek(open) }
+    if popupTimerItem.hasPrefix("rift.ws.") { cancelPopupTimer() }   // an older peek's close
+    writeFile("\(stateDir)/popup_open", "\(item)\n")
+    renderPeek(n, w, opening: true)
+}
+// Re-render an open peek from a fresh query: rows change in place, an emptied workspace closes it.
+func refreshPeek() {
+    guard let shown = peekShown else { return }
+    let item = "rift.ws.\(shown.n)"
+    guard popupOpen() == item else { peekShown = nil; return }   // closed by lib.sh or the auto-close
+    guard !settling, let w = lastWs.first(where: { wsNumber($0) == shown.n }), !windows(w).isEmpty else {
+        closePeek(item); return
+    }
+    renderPeek(shown.n, w, opening: false)
+}
+
+func peekContent(_ n: Int, _ w: [String: Any]) -> [PeekRow] {
+    let nerd = "Hack Nerd Font:Bold:14.0", appFont = "sketchybar-app-font:Regular:14.0"
+    let label = "Hack Nerd Font:Regular:13.0", muted = "Hack Nerd Font:Regular:12.0"
+    let wins = windows(w)
+    var rows = [PeekRow(icon: "\u{F05AF}", label: "Workspace \(n) · \(wins.count) window\(wins.count == 1 ? "" : "s")",
+                        iconFont: nerd, iconColor: c("ACCENT"), labelColor: c("WHITE"),
+                        labelFont: "Hack Nerd Font:Bold:13.0", window: nil)]
+    for win in wins.prefix(12) {
+        let app = win["app_name"] as? String ?? "?"
+        var title = (win["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.count > 48 { title = String(title.prefix(48)).trimmingCharacters(in: .whitespaces) + "…" }
+        var text = title.isEmpty || title == app ? app : "\(app) — \(title)"
+        if win["is_floating"] as? Bool == true { text += " (float)" }
+        var col = win["is_focused"] as? Bool == true ? c("GREEN") : c("WHITE")
+        if let b = badgeKey(win) { text += Int(b.label) == nil ? " · unread" : " · \(b.label) unread"; col = markColor() }
+        let id = winId(win).map { "{\"pid\":\($0.pid),\"idx\":\($0.idx)}" }
+        rows.append(PeekRow(icon: icon(for: app), label: text, iconFont: appFont, iconColor: col,
+                            labelColor: c("WHITE"), labelFont: label, window: id))
+    }
+    let m = { (s: String) in PeekRow(icon: "", label: s, iconFont: nerd, iconColor: c("GREY"),
+                                     labelColor: c("GREY"), labelFont: muted, window: nil) }
+    if wins.count > 12 { rows.append(m("+\(wins.count - 12) more")) }
+    rows.append(m("click a window to jump to it"))
+    return rows
+}
+// One sb() call: the rows come from memory, so there is no gather to put a header in front of.
+func renderPeek(_ n: Int, _ w: [String: Any], opening: Bool) {
+    let item = "rift.ws.\(n)", rows = peekContent(n, w)
+    let have = opening ? 0 : peekShown?.rows.count ?? 0
+    if !opening, peekShown?.rows == rows { return }
+    var cmd: [String] = []
+    peekRows = [:]
+    for (k, r) in rows.enumerated() {
+        let row = "\(item).row.\(k + 1)"
+        if k >= have {
+            cmd += ["--add", "item", row, "popup.\(item)", "--set", row] + peekRowProps
+                 + ["--subscribe", row, "mouse.entered", "mouse.exited", "mouse.clicked"]
+        }
+        cmd += ["--set", row, "icon=\(r.icon)", "label=\(r.label)", "icon.font=\(r.iconFont)", "icon.color=\(r.iconColor)",
+                "label.color=\(r.labelColor)", "label.font=\(r.labelFont)"]
+        if let id = r.window { peekRows[row] = (n, id) }
+    }
+    if have > rows.count { for k in rows.count..<have { cmd += ["--remove", "\(item).row.\(k + 1)"] } }
+    if opening { cmd += ["--set", item, "popup.drawing=on"] }
+    sb(cmd)
+    peekShown = (n, rows)
+}
+// A window row switches to its workspace and focuses it. No cursor hold here:
+// mouse_follows_focus puts the pointer on that window, which is where the
+// user is going; held over the closed popup, focus-follows-mouse would focus
+// whatever window lies under it instead. Header and footer rows do nothing.
+func clickPeekRow(_ name: String) {
+    guard let r = peekRows[name], let cut = name.range(of: ".row.") else { return }
+    if debug { log("peek click \(name) -> ws \(r.n) window \(r.window)") }
+    closePeek(String(name[..<cut.lowerBound]))
+    scrollTarget = nil
+    rift(["execute", "workspace", "switch", "\(r.n - 1)"])
+    rift(["execute", "window", "focus", "--window-id", r.window])
 }
 
 // MARK: - Event dispatch
@@ -928,9 +1057,11 @@ func dispatch(_ env: [String: String]) {
         let open = popupOpen()
         if isPart(name, of: open) || isPart(name, of: "toast") { cancelPopupTimer() }
         hover(name, true)
+        if name.hasPrefix("rift.ws.") && !name.contains(".row.") { peekEnter(name) }
         if scriptHover.contains(name) { spawnScript(name, env) }
     case "mouse.exited":
         hover(name, false)
+        if name == peekPending { cancelPeek() }
         if scriptHover.contains(name) { spawnScript(name, env) }
         let open = popupOpen()
         if isPart(name, of: "toast") { armPopup("toast", after: popupClose) }
@@ -939,6 +1070,8 @@ func dispatch(_ env: [String: String]) {
         if popupOpen() == name { armPopup(name, after: popupClose) }
     case "mouse.clicked" where name.hasPrefix("rift.ws.") && !name.contains(".row."):
         clickWorkspace(name, env)
+    case "mouse.clicked" where name.hasPrefix("rift.ws."):   // a peek row
+        clickPeekRow(name)
     case "mouse.clicked":
         cancelPopupTimer(); spawnScript(name, env)
     case "mouse.scrolled" where name.hasPrefix("rift.ws.") && !name.contains(".row."):
