@@ -6,14 +6,23 @@
 # announce) one per event. Last row: click = open every target, ⌥-click = dismiss.
 # Header title: the agenda event that overlapped start..end the most, else [title], else "the call".
 # No held rows: no card. It closes SHOW s after opening (paused while hovered, like every popup).
+# A focus block (packet 05) that ended during the call left focus.digest_pending (start⇥end): one
+# merged card (05 D8), listing from the block's start, header "… · focus block".
 source "$HOME/.config/sketchybar/plugins/lib.sh"
 HELD="$STATE_DIR/held.tsv" CARD="$STATE_DIR/meeting_card" MAX=8 SHOW=30
 start="$1" end="$2" title="$3"
-[[ $start =~ ^[0-9]+$ && $end =~ ^[0-9]+$ ]] && [ -s "$HELD" ] || exit 0
+[[ $start =~ ^[0-9]+$ && $end =~ ^[0-9]+$ ]] || exit 0
+from="$start" fb="" PENDING="$STATE_DIR/focus.digest_pending"
+if [ -f "$PENDING" ]; then   # consumed either way; one that ended before this call is stale
+  IFS=$'\t' read -r ps pe < "$PENDING"; rm -f "$PENDING"
+  [[ $ps =~ ^[0-9]+$ && $pe =~ ^[0-9]+$ ]] && [ "$pe" -ge "$start" ] &&
+    { fb=" · focus block"; [ "$ps" -lt "$start" ] && from=$ps; }
+fi
+[ -s "$HELD" ] || exit 0
 
 # kind⇥app⇥count⇥title⇥body⇥click, \x1f-separated (IFS=tab would collapse empty fields)
 rows=()
-while IFS= read -r l; do rows+=("$l"); done < <(awk -F'\t' -v s="$start" '
+while IFS= read -r l; do rows+=("$l"); done < <(awk -F'\t' -v s="$from" '
   BEGIN { OFS = "\x1f" }   # (not "\x1f1": awk reads every hex digit after \x)
   $5 >= s + 0 {
     if ($1 == "GitHub") { gh[++k] = "g" OFS $1 OFS 1 OFS $2 OFS $3 OFS $4; next }
@@ -36,7 +45,7 @@ echo catchup > "$CARD"   # first: a join card's watcher lets go of the popup
 source "$HOME/.config/sketchybar/plugins/icon_map.sh"
 room=$((MAX - 2)); [ ${#rows[@]} -gt $room ] && room=$((room - 1))   # last slot: "N more"
 all="" i=0 q1="“" q2="”"
-{ printf '󰋚\tWhile you were in %s · %s\t\th\n' "$title" "$d"
+{ printf '󰋚\tWhile you were in %s · %s%s\t\th\n' "$title" "$d" "$fb"
   for r in "${rows[@]}"; do
     IFS=$'\x1f' read -r kind app n t b c <<< "$r"
     [ -n "$c" ] && [[ $'\n'$all$'\n' != *$'\n'"$c"$'\n'* ]] && all+="${all:+$'\n'}$c"

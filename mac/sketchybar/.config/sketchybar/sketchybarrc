@@ -210,7 +210,7 @@ sketchybar --add item held center \
                  background.border_width=1 background.corner_radius=11 background.height=24 \
                  icon.padding_left=10 label.padding_right=12 \
            --subscribe held "${popup_owner[@]}"
-route held focus.sh   # click: the focus menu (phase 3: the held list, or the digest when done)
+route held focus.sh   # click: the held list, or the digest once the block is done ("Focus done · N")
 
 ##### Right: system metrics (added right-to-left) #####
 # Every metric has a click popup ("mini app"); cpu/memory/network popups start
