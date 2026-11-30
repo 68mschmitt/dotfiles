@@ -75,6 +75,51 @@ static inline bool sb_send(const char** argv, int argc) {
   return bm_send_argv(&g_sb_port, name, argv, argc, 2000);
 }
 
+// sb_query(): the same send with a reply port (as the sketchybar CLI does), for --query.
+// Returns SketchyBar's answer (malloc'd, NUL-terminated; the caller frees it) or NULL.
+// Waits up to 2 s for the reply, so barsd calls it only on its sb queue (~0.1 ms per item).
+static inline char* sb_query(const char** argv, int argc) {
+  mach_port_t task = mach_task_self(), reply = MACH_PORT_NULL;
+  if (mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &reply) != KERN_SUCCESS) return NULL;
+  size_t len = 1;
+  for (int i = 0; i < argc; i++) len += strlen(argv[i]) + 1;
+  char* buf = (char*)malloc(len);
+  size_t c = 0;
+  for (int i = 0; i < argc; i++) { size_t l = strlen(argv[i]) + 1; memcpy(buf + c, argv[i], l); c += l; }
+  buf[c++] = '\0';
+  char name[256];
+  const char* bar = getenv("BAR_NAME");
+  snprintf(name, sizeof(name), "git.felix.%s", bar ? bar : "sketchybar");
+  char* out = NULL;
+  for (int attempt = 0; attempt < 2 && !out; attempt++) {
+    if (!g_sb_port || attempt) g_sb_port = bm_lookup(name);
+    if (!g_sb_port) break;
+    struct bm_message msg = {0};
+    msg.header.msgh_remote_port = g_sb_port;
+    msg.header.msgh_local_port = reply;
+    msg.header.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND, 0,
+                                              MACH_MSGH_BITS_COMPLEX);
+    msg.header.msgh_size = sizeof(struct bm_message);
+    msg.descriptor_count = 1;
+    msg.descriptor.address = buf;
+    msg.descriptor.size = (uint32_t)c;
+    msg.descriptor.copy = MACH_MSG_VIRTUAL_COPY;
+    msg.descriptor.type = MACH_MSG_OOL_DESCRIPTOR;
+    if (mach_msg(&msg.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(struct bm_message), 0,
+                 MACH_PORT_NULL, 2000, MACH_PORT_NULL) != KERN_SUCCESS) continue;   // stale port: look up again
+    struct bm_buffer rb = {0};
+    if (mach_msg(&rb.message.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(rb), reply, 2000,
+                 MACH_PORT_NULL) != KERN_SUCCESS) break;
+    if (rb.message.descriptor_count > 0 && rb.message.descriptor.address)
+      out = strndup((const char*)rb.message.descriptor.address, rb.message.descriptor.size);
+    if (!out) out = strdup("");
+    mach_msg_destroy(&rb.message.header);
+  }
+  free(buf);
+  mach_port_mod_refs(task, reply, MACH_PORT_RIGHT_RECEIVE, -1);   // a late reply goes nowhere
+  return out;
+}
+
 static mach_port_t g_barsd_port = 0;
 static inline bool barsd_send(const char** argv, int argc) {
   return bm_send_argv(&g_barsd_port, BARSD_SERVICE, argv, argc, 100);

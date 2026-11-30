@@ -127,13 +127,18 @@ if [ -z "$kind" ]; then   # no event: hide, unless a card (catchup.sh) is open o
   p=""; [ -f "$POPUP_STATE" ] && read -r p < "$POPUP_STATE"
   [ "$p" = meeting ] || sketchybar $(anim) --set "$NAME" drawing=off; exit 0
 fi
-short="$title"; fit short 28
+# barsd's squeeze rung `meeting` (a narrow display is short of room, main.swift "Squeeze"):
+# titles to 14 chars, and back-to-back drops the current title within 40 chars
+sq=""; [ -f "$STATE_DIR/squeeze" ] && read -r sq < "$STATE_DIR/squeeze"
+cap=28 total=56; [[ " $sq " == *" meeting "* ]] && cap=14 total=40
+short="$title"; fit short $cap
 if [ "$kind" = now ]; then
   left=$((end - now)); icon=󰤙
   if [ $left -le 600 ] && [ -n "$nstart" ] && [ $((nstart - end)) -le 900 ]; then
-    # back-to-back: both titles share what is left of 56 chars
+    # back-to-back: both titles share what is left of 56 chars (squeezed: only the next one, 40)
     a="$title" b="$ntitle" mid=" · ends in $(dur $left) · next " at=" at $(date -r "$nstart" '+%-I:%M')"
-    room=$((56 - ${#mid} - ${#at})); half=$((room / 2))
+    [ $cap -lt 28 ] && a="" mid="ends in $(dur $left) · next "
+    room=$((total - ${#mid} - ${#at})); half=$((room / 2))
     if [ $((${#a} + ${#b})) -gt $room ]; then
       if [ ${#a} -le $half ]; then fit b $((room - ${#a}))
       elif [ ${#b} -le $((room - half)) ]; then fit a $((room - ${#b}))

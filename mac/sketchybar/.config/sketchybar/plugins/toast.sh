@@ -40,6 +40,7 @@ held_pill() { # app [icon-app]: N = the app's held.tsv rows since the call start
 quiet_pill() { # app [icon-app], after held_log: the focus `held` pill, else the call pill
   if [ -n "$FOCUS_START" ]; then
     sketchybar $(anim) --set held drawing=on label="$(held_count "$FOCUS_START") held"
+    "$BAR_NOTIFY" squeeze   # barsd re-checks the room (main.swift "Squeeze")
   else held_pill "$@"; fi
 }
 

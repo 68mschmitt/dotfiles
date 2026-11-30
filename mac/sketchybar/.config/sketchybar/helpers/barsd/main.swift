@@ -12,6 +12,8 @@
 //     mic mute state of av.mic (the mute follows the default input), via
 //     CoreAudio in-process (../audio/Audio.swift)
 //   - media popup position + seek bar ticker, paused-media auto-hide
+//   - squeeze: measures the layout (`--query` over Mach) and collapses low-priority items
+//     where a display is short of room (see "Squeeze")
 //   - everything else (clicks, rare events) is dispatched to the item's plugin
 //     script from ~/.cache/sketchybar/routes.tsv, with the same env vars
 //     SketchyBar would pass.
@@ -39,12 +41,23 @@ let popupClose = 2.0
 let sbQueue = DispatchQueue(label: "barsd.sb", qos: .userInteractive)
 func sb(_ args: [String]) {
     guard !args.isEmpty else { return }
-    sbQueue.async {
-        let cstrs = args.map { strdup($0) }
-        defer { cstrs.forEach { free($0) } }
-        var ptrs: [UnsafePointer<CChar>?] = cstrs.map { UnsafePointer($0) }
-        _ = ptrs.withUnsafeMutableBufferPointer { sb_send($0.baseAddress, Int32(args.count)) }
-    }
+    sbQueue.async { sbNow(args) }
+}
+func sbNow(_ args: [String]) {   // sbQueue only: sends at once, in order with sb()
+    guard !args.isEmpty else { return }
+    let cstrs = args.map { strdup($0) }
+    defer { cstrs.forEach { free($0) } }
+    var ptrs: [UnsafePointer<CChar>?] = cstrs.map { UnsafePointer($0) }
+    _ = ptrs.withUnsafeMutableBufferPointer { sb_send($0.baseAddress, Int32(args.count)) }
+}
+func sbQuery(_ args: [String]) -> Any? {   // sbQueue only: `--query …` as parsed JSON
+    let cstrs = args.map { strdup($0) }
+    defer { cstrs.forEach { free($0) } }
+    var ptrs: [UnsafePointer<CChar>?] = cstrs.map { UnsafePointer($0) }
+    guard let r = ptrs.withUnsafeMutableBufferPointer({ sb_query($0.baseAddress, Int32(args.count)) })
+    else { return nil }
+    defer { free(r) }
+    return try? JSONSerialization.jsonObject(with: Data(bytes: r, count: strlen(r)))
 }
 
 // timeout: kill the child after that many seconds (rift-cli can hang while
@@ -275,9 +288,13 @@ func renderClock() {
     } else if t < focusDoneUntil {
         icon = "\u{F0AA5}"; color = c("GREEN"); pad = 6; label = "\(time) · done"
     }
+    if squeezeRing { label = time }   // squeeze rung "ring": the ring glyph alone shows progress
     sb(["--set", "clock", "icon=\(icon)", "icon.color=\(color)", "icon.padding_left=\(pad)", "label=\(label)",
         "--set", "date", "label=\(dateFmt.string(from: now))"])
+    let shape = "\(label.count) \(icon.isEmpty) \(pad)"   // the clock's width changed: re-check the room
+    if shape != lastClockShape { lastClockShape = shape; scheduleSqueeze(after: 0.3) }
 }
+var lastClockShape = ""
 func updateClock() {
     renderClock()
     keepAwakeTick()
@@ -582,6 +599,7 @@ func updateBadges(force: Bool = false) {
     }
     sb(cmd)
     renderCached()   // workspace marks follow the badge set (and call mode, via force)
+    scheduleSqueeze(after: 0.6)   // after the pills' animation
 }
 var badgeTimer: Timer?
 var badgeInterval = 0.0
@@ -592,6 +610,7 @@ func scheduleBadges() {
     badgeTimer?.invalidate()
     badgeTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { _ in
         updateBadges(); scheduleBadges()
+        scheduleSqueeze(after: 0)   // also catches widths nothing tells us about (bella, media, meeting)
     }
 }
 
@@ -714,7 +733,7 @@ func settleTick() {
 func endSettle() {
     settling = false
     settleTimer?.invalidate(); settleTimer = nil
-    refreshDisplays(); scheduleRift(); updateBadges(force: true)
+    refreshDisplays(); scheduleRift(); updateBadges(force: true); scheduleSqueeze(after: 0.6)
 }
 
 let riftQueue = DispatchQueue(label: "rift")
@@ -1157,6 +1176,212 @@ func clickPeekRow(_ name: String) {
 
 // MARK: - Event dispatch
 
+// MARK: - Squeeze: collapse low-priority items where a display is short of room (05-focus/overlap)
+
+// On a narrow display (the 2294 pt built-in) the centre group (date, clock + ring, meeting,
+// badges, toast, held) can run into the right group (bella, media, gh, ai, system). barsd
+// measures the real layout over Mach (`--query`, ~0.1 ms per item, no fork) after width changes
+// it knows of (clock, badges, call/focus, toast, display changes, `bar_notify squeeze`) and on the
+// badge tick (3/10/30 s per power profile: bella's label has no event). While a gap between two
+// groups on a display is under sqMinGap it collapses the next rung, lowest priority first, and
+// lets rungs go again, newest first, once the gap would still be sqMinGap + sqHyst without them:
+//   per display (hidden with the `display` mask on the short display only; others unchanged):
+//     1 media   2 metrics (cpu, memory, disk)   3 ai   4 gh
+//   global (every display, so only while the short display has the active menu bar: a wide
+//   display you are working on never changes; leaving the short one lets them all go):
+//     5 toast (pill text to 20 chars; the card has it all)   6 badges (pills drop their counts)
+//     7 date (icon only)   8 held (icon only)   9 ring (no " · Nm")   10 meeting (shorter titles)
+// $STATE_DIR/squeeze lists the applied global rungs (meeting.sh reads it). A new wide item joins
+// sqCentre/sqRight (and a rung here if it can collapse); a plugin that widens one sends
+// `bar_notify squeeze`.
+let sqMinGap = 16.0, sqHyst = 12.0   // px; a rung goes again only if >= 28 px stay
+struct SqRung { let name: String; let items: [String]; let width: [String] }   // width: what hiding frees
+let sqDisplayRungs = [
+    SqRung(name: "media", items: ["media"], width: ["media_island"]),
+    SqRung(name: "metrics", items: ["cpu", "memory", "disk"], width: ["cpu", "memory", "disk"]),
+    SqRung(name: "ai", items: ["ai"], width: ["ai_island"]),
+    SqRung(name: "gh", items: ["gh.reviews", "gh.prs", "gh.stale"], width: ["gh_island"]),
+]
+let sqGlobalRungs = ["toast", "badges", "date", "held", "ring", "meeting"]
+let sqCentre = ["datetime", "meeting_island"] + (1...6).map { "badge.\($0)" } + ["toast", "held"]
+let sqRight = ["bella", "media_island", "gh_island", "ai_island", "system"]
+let sqLeft = ["workspaces", "rift_state", "front_app"]
+let sqPolled: Set = ["disk", "ai", "gh.prs"]   // routine updates stop while hidden everywhere
+let squeezeFile = "\(stateDir)/squeeze"
+
+var squeezeRing = false   // main thread (renderClock)
+// BARSD_ACTIVE_DISPLAY=<UUID>: tests pretend that display has the active menu bar (no focus moves).
+let sqActiveOverride = ProcessInfo.processInfo.environment["BARSD_ACTIVE_DISPLAY"]
+var squeezeWork: DispatchWorkItem?, squeezeAt = 0.0   // main thread
+// Debounced to the latest deadline asked for, so a check lands after the animations it waits for.
+func scheduleSqueeze(after d: Double) {
+    let now = Date().timeIntervalSince1970, at = now + d
+    if squeezeWork != nil && at <= squeezeAt { return }
+    squeezeWork?.cancel(); squeezeAt = at
+    let w = DispatchWorkItem {
+        squeezeWork = nil
+        guard !settling else { return }   // endSettle schedules one
+        let ids = displayIds
+        let active = (sqActiveOverride ?? SLSCopyActiveMenuBarDisplayIdentifier(SLSMainConnectionID()) as String? ?? "").uppercased()
+        sbQueue.async { squeezeCheck(ids, active) }
+    }
+    squeezeWork = w
+    DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: w)
+}
+
+// sbQueue only from here on.
+var sqLevel: [String: Int] = [:]        // display UUID -> per-display rungs applied
+var sqGlobal = 0, sqGlobalFor = ""      // global rungs applied, and for which display (UUID)
+var sqSaved = [Double](repeating: 0, count: sqGlobalRungs.count)   // centre px each global rung freed
+var sqPending: (rung: Int, id: Int, before: Double)?   // a global rung's saving, measured next time
+var sqHoldUntil = 0.0                   // a deferred rung (ring, meeting) is still landing
+var sqMasks: [String: String] = [:]     // item -> `display` list last sent ("0" = no display)
+
+struct SqBox { var size = 0.0, pad = 0.0; var on: [Int: (x: Double, w: Double)] = [:] }
+func sqBox(_ item: String) -> SqBox? {
+    guard let j = sbQuery(["--query", item]) as? [String: Any],
+          let br = j["bounding_rects"] as? [String: Any] else { return nil }
+    var b = SqBox()
+    if j["type"] as? String != "bracket", let g = j["geometry"] as? [String: Any] {   // a bracket's rect has them
+        b.pad = (g["padding_left"] as? Double ?? 0) + (g["padding_right"] as? Double ?? 0)
+    }
+    for (k, v) in br {
+        guard k.hasPrefix("display-"), let id = Int(k.dropFirst(8)), let r = v as? [String: Any],
+              let o = r["origin"] as? [Double], let s = r["size"] as? [Double], o.count == 2, s.count == 2
+        else { continue }
+        b.size = max(b.size, s[0])   // kept while masked off a display
+        if o[0] > -9000 && s[0] > 1 { b.on[id] = (o[0], s[0]) }   // -9999: not drawn there
+    }
+    return b
+}
+struct SqGap { var right = Double.infinity, left = Double.infinity, centre = 0.0 }
+func sqMeasure() -> (gaps: [Int: SqGap], free: [Double])? {
+    var box: [String: SqBox] = [:]
+    for it in Set(sqCentre + sqRight + sqLeft + sqDisplayRungs.flatMap { $0.width }) { box[it] = sqBox(it) }
+    guard let dt = box["datetime"] else { return nil }   // SketchyBar busy or reloading
+    var gaps: [Int: SqGap] = [:]
+    for id in dt.on.keys {
+        let c = sqCentre.compactMap { box[$0]?.on[id] }
+        guard let cl = c.map({ $0.x }).min(), let cr = c.map({ $0.x + $0.w }).max() else { continue }
+        var g = SqGap(); g.centre = cr - cl
+        if let rl = sqRight.compactMap({ box[$0]?.on[id]?.x }).min() { g.right = rl - cr }
+        if let lr = sqLeft.compactMap({ box[$0]?.on[id] }).map({ $0.x + $0.w }).max() { g.left = cl - lr }
+        gaps[id] = g
+    }
+    let free = sqDisplayRungs.map { r in
+        r.width.reduce(0.0) { acc, it in guard let b = box[it], b.size > 1 else { return acc }; return acc + b.size + b.pad }
+    }
+    return (gaps, free)
+}
+
+enum SqStep { case up(String), down(String), globalUp(Int), globalDown, globalReset }
+func sqDecide(_ m: (gaps: [Int: SqGap], free: [Double]), _ uuidOf: [Int: String], _ active: String) -> SqStep? {
+    if sqGlobal > 0 && sqGlobalFor != active { return .globalReset }
+    let byId = m.gaps.sorted { $0.key < $1.key }
+    for (id, g) in byId where g.right < sqMinGap || g.left < sqMinGap {
+        guard let u = uuidOf[id] else { continue }
+        if g.right < sqMinGap && (sqLevel[u] ?? 0) < sqDisplayRungs.count { return .up(u) }
+        if u == active && sqGlobal < sqGlobalRungs.count { return .globalUp(id) }
+    }
+    if sqGlobal > 0, let id = uuidOf.first(where: { $0.value == active })?.key, let g = m.gaps[id] {
+        let half = sqSaved[sqGlobal - 1] / 2   // the centre stays centred: each side gets half
+        if g.right - half >= sqMinGap + sqHyst && g.left - half >= sqMinGap + sqHyst { return .globalDown }
+    }
+    for (id, g) in byId {
+        guard let u = uuidOf[id], let lv = sqLevel[u], lv > 0, !(sqGlobal > 0 && u == sqGlobalFor) else { continue }
+        if g.right - m.free[lv - 1] >= sqMinGap + sqHyst { return .down(u) }
+    }
+    return nil
+}
+
+// Seconds until the rung shows on the bar (0 = sent now, in order before the next query).
+func sqSet(_ rung: String, _ on: Bool) -> Double {
+    switch rung {   // the "off" values are sketchybarrc's
+    case "toast": sbNow(["--set", "toast", "label.max_chars=\(on ? 20 : 64)"])
+    case "badges":
+        sbNow((1...6).flatMap { ["--set", "badge.\($0)", "label.drawing=\(on ? "off" : "on")", "icon.padding_right=\(on ? 8 : 2)"] })
+    case "date": sbNow(["--set", "date", "label.drawing=\(on ? "off" : "on")"])
+    case "held": sbNow(["--set", "held", "label.drawing=\(on ? "off" : "on")", "icon.padding_right=\(on ? 10 : 4)"])
+    case "ring": DispatchQueue.main.async { squeezeRing = on; renderClock() }; return 0.4
+    case "meeting":   // meeting.sh reads $STATE_DIR/squeeze (written first); anim: wait for it
+        DispatchQueue.main.async { spawnScript("meeting", ["NAME": "meeting", "SENDER": "forced"]) }; return 1.8
+    default: break
+    }
+    return 0
+}
+func sqWriteState() {
+    let on = sqGlobalRungs.prefix(sqGlobal)
+    if on.isEmpty { try? FileManager.default.removeItem(atPath: squeezeFile) }
+    else { writeFile(squeezeFile, on.joined(separator: " ") + "\n") }
+}
+// Per-display rungs: show each rung's items on every display that has not reached it.
+func sqMask(_ ids: [String: Int]) {
+    guard !ids.isEmpty else { return }
+    for (r, rung) in sqDisplayRungs.enumerated() {
+        let show = ids.filter { (sqLevel[$0.key] ?? 0) <= r }.map { $0.value }.sorted()
+        let v = show.isEmpty ? "0" : show.map(String.init).joined(separator: ",")
+        for it in rung.items where sqMasks[it] != v && !(sqMasks[it] == nil && show.count == ids.count) {
+            sbNow(["--set", it, "display=\(v)"])
+            if sqMasks[it] == "0" && sqPolled.contains(it) {   // back from hidden everywhere: refresh now
+                DispatchQueue.main.async { spawnScript(it, ["NAME": it, "SENDER": "routine"]) }
+            }
+            sqMasks[it] = v
+        }
+    }
+}
+func sqApply(_ s: SqStep, _ m: (gaps: [Int: SqGap], free: [Double]), _ ids: [String: Int], _ active: String) -> Double {
+    switch s {
+    case .up(let u): sqLevel[u, default: 0] += 1; sqMask(ids); return 0
+    case .down(let u): sqLevel[u, default: 1] -= 1; if sqLevel[u] == 0 { sqLevel[u] = nil }; sqMask(ids); return 0
+    case .globalUp(let id):
+        if sqGlobal == 0 { sqGlobalFor = active }
+        sqPending = (sqGlobal, id, m.gaps[id]?.centre ?? 0)
+        sqGlobal += 1; sqWriteState()
+        return sqSet(sqGlobalRungs[sqGlobal - 1], true)
+    case .globalDown:
+        sqGlobal -= 1; sqWriteState()
+        return sqSet(sqGlobalRungs[sqGlobal], false)
+    case .globalReset:
+        let was = sqGlobal
+        sqGlobal = 0; sqWriteState()
+        return (0..<was).reversed().map { sqSet(sqGlobalRungs[$0], false) }.max() ?? 0
+    }
+}
+func squeezeCheck(_ ids: [String: Int], _ active: String) {
+    guard Date().timeIntervalSince1970 >= sqHoldUntil else { return }   // its own re-check follows
+    var uuidOf: [Int: String] = [:]
+    for (u, i) in ids { uuidOf[i] = u }
+    sqLevel = sqLevel.filter { ids[$0.key] != nil }   // unplugged
+    for _ in 0..<24 {
+        guard let m = sqMeasure() else { break }
+        if let p = sqPending, let g = m.gaps[p.id] { sqSaved[p.rung] = max(0, p.before - g.centre); sqPending = nil }
+        guard let step = sqDecide(m, uuidOf, active) else { break }
+        if debug { log("squeeze \(step) gaps \(m.gaps.mapValues { "\(Int($0.left))/\(Int($0.right))" })") }
+        let wait = sqApply(step, m, ids, active)
+        if wait > 0 {
+            sqHoldUntil = Date().timeIntervalSince1970 + wait
+            DispatchQueue.main.async { scheduleSqueeze(after: wait + 0.05) }
+            break
+        }
+    }
+    sqMask(ids)   // follows display-set changes
+}
+// barsd start: undo what an earlier barsd left (after a reload the items are fresh anyway).
+func squeezeStart() {
+    let was = (readFile(squeezeFile) ?? "").split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)
+    try? FileManager.default.removeItem(atPath: squeezeFile)
+    let ids = displayIds
+    sbQueue.async {
+        for r in was where r != "ring" { _ = sqSet(r, false) }
+        let all = ids.values.sorted().map(String.init).joined(separator: ",")
+        for it in sqDisplayRungs.flatMap({ $0.items }) {
+            let g = (sbQuery(["--query", it]) as? [String: Any])?["geometry"] as? [String: Any]
+            if let mask = g?["associated_display_mask"] as? Int, mask != 0, !all.isEmpty { sbNow(["--set", it, "display=\(all)"]) }
+        }
+    }
+    scheduleSqueeze(after: 1)
+}
+
 func isPart(_ item: String, of owner: String) -> Bool {
     !owner.isEmpty && (item == owner || item.hasPrefix(owner + "."))
 }
@@ -1167,7 +1392,9 @@ func dispatch(_ env: [String: String]) {
     if name == "barsd" {   // internal commands from bar_notify
         switch sender {
         case "rift": scheduleRift()
-        case "arm": armPopup(env["ITEM"] ?? "", after: Double(env["DELAY"] ?? "") ?? popupClose)
+        case "arm":   // toast.sh arms its pill each time it shows one: re-check the room then
+            armPopup(env["ITEM"] ?? "", after: Double(env["DELAY"] ?? "") ?? popupClose)
+            if env["ITEM"] == "toast" { scheduleSqueeze(after: 0.6) }
         case "cancel": cancelPopupTimer()
         case "badges": updateBadges(force: true)
         case "keepawake": keepAwakeTick()
@@ -1175,8 +1402,10 @@ func dispatch(_ env: [String: String]) {
         case "mic": audioQueue.async { micSync(deviceChange: false) }
         case "call": callMode = env["ON"] == "1"; updateBadges(force: true)
         case "focus": focusChanged()   // focus.sh start / extend / stop
-        case "power": cachedProfile = nil; scheduleBadges(); scheduleRift()
+        case "power": cachedProfile = nil; scheduleBadges(); scheduleRift(); scheduleSqueeze(after: 0.6)
         case "reload": cachedProfile = nil; loadRoutes(); loadColors(); attachItems(); scheduleRift(); focusChanged()
+            scheduleSqueeze(after: 0.6)
+        case "squeeze": scheduleSqueeze(after: 0.6)   // a plugin widened an item (held pill, …)
         case "app": appAction(env)   // front_app.sh: Hide / Quit rows
         case "send":   // front_app.sh: send rows (MODIFIER=alt = stay)
             if !settling, let n = Int(env["WS"] ?? ""), (1...9).contains(n), let w = env["WIN"], Int(w) != nil {
@@ -1232,7 +1461,7 @@ func dispatch(_ env: [String: String]) {
         let before = displayIds
         refreshDisplays()
         if displayIds != before || settling { beginSettle() }
-        scheduleRift()
+        scheduleRift(); scheduleSqueeze(after: 0.3)   // also every active-display change
     case "system_woke" where name == "barsd.events":
         focusChanged(redraw: false); updateClock(); updateBadges(force: true); scheduleRift()
     case "forced" where name == "barsd.events":
@@ -1279,6 +1508,7 @@ for line in (readFile("\(stateDir)/seen.tsv") ?? "").split(separator: "\n") {
 if let app = NSWorkspace.shared.frontmostApplication?.localizedName { frontApp(app) }
 focusChanged(redraw: false); updateClock(); scheduleClock()
 updateBadges(force: true); scheduleBadges()
+squeezeStart()
 startAudioWatch()
 riftPending = true; renderRift()
 writeFile("\(stateDir)/barsd.ready", "\(getpid())\n")
