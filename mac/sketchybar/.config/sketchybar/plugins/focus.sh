@@ -74,9 +74,10 @@ menu() {
     for b in "${FOCUS_VIP_APPS[@]}"; do apps+="${apps:+ or }$(app_name "$b")"; done
     printf '󰍡\tDirect messages from %s in %s\t\tg\n' "$vip" "$apps"
   fi
-  # only while barsd can follow it (focus_sync = watch; else it says why, e.g. no Full Disk Access)
+  # only while barsd can follow it (focus_sync = watch, or watch (sketchybar-events) when the agent
+  # sends it; else it says why, e.g. no Full Disk Access)
   t=""; [ -f "$STATE_DIR/focus_sync" ] && read -r t < "$STATE_DIR/focus_sync"
-  [ "$t" = watch ] && printf '󰖔\tSame rules when a macOS Focus is on\t\tm\n'
+  [[ $t == watch* ]] && printf '󰖔\tSame rules when a macOS Focus is on\t\tm\n'
   printf '󰃭\tAgenda\tNAME=date SENDER=mouse.clicked %s\ta\n' "$PLUGINS/agenda.sh"
 }
 

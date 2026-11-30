@@ -1,6 +1,7 @@
 // sketchybar-events: LaunchAgent that feeds SketchyBar with
 //   - av_update       MIC=on|off CAM=on|off    (microphone / camera in use)
 //   - calendar_update                           (agenda file rewritten)
+//   - bar_notify macos_focus STATE=on|off|unknown [SINCE=epoch]   (to barsd: macOS Focus)
 // Everything is listener driven (CoreAudio, CoreMediaIO, EventKit change
 // notifications) plus a slow safety refresh, so it costs ~nothing on battery.
 //
@@ -9,7 +10,9 @@
 // covering now-2h .. end of tomorrow, without all-day or declined events.
 //
 // Runs as its own LaunchAgent (see install.sh) so macOS asks for Calendar
-// access for this binary rather than for sketchybar.
+// access for this binary rather than for sketchybar. The macOS Focus watch
+// needs Full Disk Access for this binary (~/.local/bin/sketchybar-events),
+// never for sketchybar.
 import AppKit
 import CoreAudio
 import CoreMediaIO
@@ -204,6 +207,81 @@ func startCalendar() {
     refreshAgenda()
 }
 
+// MARK: - macOS Focus (packet 05 #41, D4 revised)
+
+// barsd runs as sketchybar's child and can't read ~/Library/DoNotDisturb (TCC: Full Disk
+// Access), so this agent watches it and tells barsd: `bar_notify macos_focus STATE=on|off
+// [SINCE=<epoch>]` at start and on change, STATE=unknown while it can't read the file either.
+// Same parse as barsd's macFocusState: on = data[0].storeAssertionRecords non-empty, SINCE = the
+// earliest assertionStartDateTimestamp (reference date) as Unix epoch. macOS replaces the file on
+// each toggle, so a vnode source on the directory sees it: no polling, no fork (one bar_notify
+// per change), 0.3 s debounce. Without access the open is retried on the 5-minute safety
+// refresh, on wake and on resync. This agent only reads the Focus state, never sets it.
+// Tests: SBEVENTS_DND_DB=<dir> watches a fixture dir and runs only this watcher (no AV or
+// calendar feed), so a terminal copy can drive the real barsd next to the LaunchAgent.
+let home = FileManager.default.homeDirectoryForCurrentUser.path
+let dndTest = ProcessInfo.processInfo.environment["SBEVENTS_DND_DB"]
+let dndDir = dndTest ?? "\(home)/Library/DoNotDisturb/DB"
+let barNotify = "\(home)/.config/sketchybar/helpers/bin/bar_notify"
+var dndSource: DispatchSourceFileSystemObject?, dndCheck: DispatchWorkItem?
+var lastFocus: [String]?, lastFocusLog = "", dndWatchError = ""
+
+func focusLog(_ s: String) {   // once per change, to /tmp/sketchybar-events.err.log
+    guard s != lastFocusLog else { return }
+    lastFocusLog = s
+    FileHandle.standardError.write("\(Date()) macOS Focus: \(s)\n".data(using: .utf8)!)
+}
+
+func focusState() -> [String] {
+    guard let d = FileManager.default.contents(atPath: "\(dndDir)/Assertions.json"),
+          let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+          let data = j["data"] as? [Any] else {
+        focusLog(dndSource == nil
+            ? "\(dndWatchError); give \(CommandLine.arguments[0]) Full Disk Access"
+            : "\(dndDir)/Assertions.json unreadable or unparseable")
+        return ["STATE=unknown"]
+    }
+    focusLog("watching \(dndDir)")
+    let recs = (data.first as? [String: Any])?["storeAssertionRecords"] as? [Any] ?? []
+    let starts = recs.compactMap { (($0 as? [String: Any])?["assertionStartDateTimestamp"] as? NSNumber)?.doubleValue }
+    guard !recs.isEmpty else { return ["STATE=off"] }
+    return ["STATE=on"] + (starts.min().map { ["SINCE=\(Int($0 + 978_307_200))"] } ?? [])
+}
+
+func sendFocus(force: Bool = false) {
+    let s = focusState()
+    guard force || s != lastFocus else { return }
+    lastFocus = s
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: barNotify)
+    p.arguments = ["macos_focus"] + s
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    try? p.run()
+}
+
+// (Re)start the directory watch if it isn't running, then send the state if it changed.
+func startFocusWatch(force: Bool = false) {
+    if dndSource == nil {
+        let fd = open(dndDir, O_EVTONLY)
+        if fd >= 0 {
+            let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+            src.setEventHandler {
+                dndCheck?.cancel()
+                let work = DispatchWorkItem { dndCheck = nil; sendFocus() }
+                dndCheck = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+            }
+            src.setCancelHandler { close(fd) }
+            src.resume()
+            dndSource = src
+        } else {
+            dndWatchError = "cannot watch \(dndDir): \(String(cString: strerror(errno)))"
+        }
+    }
+    sendFocus(force: force)
+}
+
 // MARK: - main
 
 try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
@@ -212,21 +290,25 @@ signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 
-startAV()
-startCalendar()
+let feeds = dndTest == nil   // a fixture run (SBEVENTS_DND_DB) only watches the Focus
+if feeds { startAV(); startCalendar() }
+startFocusWatch(force: true)
 
 // Safety net: re-sync every 5 minutes (also rolls the agenda window forward).
 Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
-    watchDevices(); updateAV(); refreshAgenda()
+    if feeds { watchDevices(); updateAV(); refreshAgenda() }
+    startFocusWatch()
 }
 // Re-announce state after wake / when sketchybar restarts and asks for it.
 NSWorkspace.shared.notificationCenter.addObserver(
     forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
-    updateAV(force: true); refreshAgenda()
+    if feeds { updateAV(force: true); refreshAgenda() }
+    startFocusWatch(force: true)
 }
 DistributedNotificationCenter.default().addObserver(
     forName: Notification.Name("local.sketchybar-events.resync"), object: nil, queue: .main) { _ in
-    lastAgenda = nil; updateAV(force: true); refreshAgenda()
+    if feeds { lastAgenda = nil; updateAV(force: true); refreshAgenda() }
+    startFocusWatch(force: true)
 }
 
 app.run()

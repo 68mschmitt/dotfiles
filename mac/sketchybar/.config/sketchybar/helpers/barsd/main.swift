@@ -296,16 +296,27 @@ func finishFocus(_ f: FocusBlock) {
 // A manual block wins (never overwritten); when it ends during a macOS Focus, a macos window
 // starts there. barsd only reads the Focus state, never sets it (05 D5). The directory is
 // TCC-protected: without Full Disk Access for sketchybar (barsd's responsible process) the open
-// fails with EPERM. Unwatchable, unreadable or unparseable: treated as off, and focus_sync says
-// why ("watch" when live; focus.sh shows its "Same rules" row only then), logged once per change.
-// Tests: BARSD_DND_DB=<dir> watches a fixture dir instead (sketchybar --reload restores).
+// fails with EPERM. Then the state comes from sketchybar-events (a LaunchAgent that can be given
+// Full Disk Access without sketchybar getting it, 05 D4 revised): it watches the same file and
+// sends `bar_notify macos_focus STATE=on|off|unknown [SINCE=<epoch>]` at its start and on change
+// (unknown = it can't read the file either). That pushed state takes over whenever barsd's own read
+// fails, and macos_focus (state⇥since) keeps it across barsd restarts, so a reload during a Focus
+// doesn't end the window before the agent re-sends. Nothing readable: treated as off, and
+// focus_sync says why ("watch", or "watch (sketchybar-events)" when live; focus.sh shows its
+// "Same rules" row only then), logged once per change.
+// Tests: BARSD_DND_DB=<dir> watches a fixture dir instead (sketchybar --reload restores); for the
+// agent route, SBEVENTS_DND_DB=<dir> on a terminal copy of sketchybar-events (see its main.swift).
 let dndDir = ProcessInfo.processInfo.environment["BARSD_DND_DB"] ?? "\(home)/Library/DoNotDisturb/DB"
 let focusSyncFile = "\(stateDir)/focus_sync"
+let macFocusPushFile = "\(stateDir)/macos_focus"
 var dndSource: DispatchSourceFileSystemObject?, dndCheck: DispatchWorkItem?   // main thread
+var dndWatchError = ""   // why barsd's own watch is off
+var macFocusPush = ""    // the agent's last STATE ("" = no report yet), and its SINCE
+var macFocusPushSince: Double?
 func focusSync(_ s: String) {   // the file keeps the last status across restarts: no log per reload
     guard readFile(focusSyncFile) != s + "\n" else { return }
     writeFile(focusSyncFile, s + "\n")
-    if s != "watch" { log("macos focus: \(s)") }
+    if !s.hasPrefix("watch") { log("macos focus: \(s)") }
 }
 
 // nil = unreadable; since = the earliest active assertion's start (Unix epoch)
@@ -317,9 +328,32 @@ func macFocusState() -> (on: Bool, since: Double?)? {
     let starts = recs.compactMap { (($0 as? [String: Any])?["assertionStartDateTimestamp"] as? NSNumber)?.doubleValue }
     return (!recs.isEmpty, starts.min().map { $0 + 978_307_200 })   // reference date (2001) -> Unix
 }
+// `bar_notify macos_focus STATE=on|off|unknown [SINCE=<epoch>]` from sketchybar-events
+func macFocusPushed(_ state: String, since: Double?) {
+    macFocusPush = ["on", "off"].contains(state) ? state : "unknown"
+    macFocusPushSince = macFocusPush == "on" ? since : nil
+    writeFile(macFocusPushFile, "\(macFocusPush)\t\(macFocusPushSince.map { String(Int($0)) } ?? "")\n")
+    macFocusCheck()
+}
+func loadMacFocusPush() {
+    let f = (readFile(macFocusPushFile) ?? "").trimmingCharacters(in: .newlines).split(separator: "\t", omittingEmptySubsequences: false)
+    if let s = f.first, ["on", "off", "unknown"].contains(s) {
+        macFocusPush = String(s); macFocusPushSince = f.count > 1 ? Double(f[1]) : nil
+    }
+}
 func macFocusCheck() {
-    let st = macFocusState()
-    if dndSource != nil { focusSync(st == nil ? "off (\(dndDir)/Assertions.json unreadable or unparseable)" : "watch") }
+    var st = macFocusState(), sync = "watch"
+    if st == nil || dndSource == nil {
+        if macFocusPush == "on" || macFocusPush == "off" {
+            st = (macFocusPush == "on", macFocusPushSince); sync = "watch (sketchybar-events)"
+        } else {
+            st = nil
+            sync = "off (" + (dndSource != nil ? "\(dndDir)/Assertions.json unreadable or unparseable" : dndWatchError)
+                + (macFocusPush.isEmpty ? "; no word from sketchybar-events yet"
+                   : "; sketchybar-events can't read it either: give ~/.local/bin/sketchybar-events Full Disk Access") + ")"
+        }
+    }
+    if dndSource != nil || !dndWatchError.isEmpty { focusSync(sync) }   // not before startMacFocusWatch
     let on = st?.on ?? false
     if debug { log("macos focus: \(on ? "on" : "off")") }
     loadFocus()
@@ -336,8 +370,8 @@ func macFocusCheck() {
 func startMacFocusWatch() {
     let fd = open(dndDir, O_EVTONLY)
     guard fd >= 0 else {
-        focusSync("off (cannot watch \(dndDir): \(String(cString: strerror(errno))); needs Full Disk Access)")
-        macFocusCheck(); return   // a macos window left from before ends
+        dndWatchError = "barsd cannot watch \(dndDir): \(String(cString: strerror(errno)))"
+        macFocusCheck(); return   // the agent's state, or a macos window left from before ends
     }
     let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
     src.setEventHandler {
@@ -1607,6 +1641,7 @@ func dispatch(_ env: [String: String]) {
         case "mic": audioQueue.async { micSync(deviceChange: false) }
         case "call": callMode = env["ON"] == "1"; updateBadges(force: true)
         case "focus": focusChanged()   // focus.sh start / extend / stop
+        case "macos_focus": macFocusPushed(env["STATE"] ?? "", since: Double(env["SINCE"] ?? ""))   // sketchybar-events
         case "power": cachedProfile = nil; scheduleBadges(); scheduleRift(); scheduleSqueeze(after: 0.6)
         case "reload": cachedProfile = nil; loadRoutes(); loadColors(); loadAwayMin(); attachItems(); scheduleRift(); focusChanged(); macFocusCheck()
             scheduleSqueeze(after: 0.6)
@@ -1716,6 +1751,7 @@ for line in (readFile("\(stateDir)/seen.tsv") ?? "").split(separator: "\n") {
 }
 if let app = NSWorkspace.shared.frontmostApplication?.localizedName { frontApp(app) }
 startAwayWatch()   // before focusChanged: a block due while locked folds into the away card
+loadMacFocusPush()   // before focusChanged: a manual block due now checks the macOS Focus
 focusChanged(redraw: false); updateClock(); scheduleClock()
 startMacFocusWatch()   // after startAwayWatch, like focusChanged
 updateBadges(force: true); scheduleBadges()

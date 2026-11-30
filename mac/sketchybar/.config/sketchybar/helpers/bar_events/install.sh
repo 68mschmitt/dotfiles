@@ -5,6 +5,11 @@
 # The binary embeds an Info.plist (bundle id + calendar usage string) so macOS
 # can ask for Calendar access for it. Rebuilding changes its signature, so
 # macOS may ask again after edits to main.swift.
+# It also tells barsd about macOS Focus (~/Library/DoNotDisturb, TCC-protected),
+# which needs Full Disk Access for this binary: System Settings > Privacy &
+# Security > Full Disk Access > + > ~/.local/bin/sketchybar-events (never for
+# sketchybar). The grant is tied to the ad-hoc signature (cdhash), so after a
+# rebuild remove the old entry and add it again; focus_sync shows the status.
 set -euo pipefail
 DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 OUT="$DIR/../bin/sketchybar-events"        # committed to the dotfiles repo
