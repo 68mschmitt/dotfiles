@@ -14,6 +14,8 @@
 # Focus block (lib.sh in_focus, packet 05): no card and no toast pill either; each toast goes
 # to held.tsv and the `held` pill counts them ("N held" since the block started). Focus wins
 # over a call for the pill; the catch-up card still lists them (it reads held.tsv by time).
+# Snoozed app (badges.sh snooze, snooze.tsv mode hide, until in the future; packet 05 #38): held.tsv
+# only, no card and no pill, before any of the rules below. The card's "Snooze <App> 1h" row sets it.
 # Break-through (focus_rules.sh, lib.sh focus_pass): CI failures and VIP DMs get a normal card
 # (onto the stack) during focus, checked per notification; in a call, call mode wins (held, the
 # call pill only). Held toasts never join the stack.
@@ -52,6 +54,18 @@ held_pill() { # app [icon-app]: N = the app's held.tsv rows since the call start
 focus_pill() { # after held_log during focus: the `held` pill, N = held.tsv rows since the start
   sketchybar $(anim) --set held drawing=on label="$(held_count "$FOCUS_START") held"
   "$BAR_NOTIFY" squeeze   # barsd re-checks the room (main.swift "Squeeze")
+}
+
+# snoozed <app>: its badge is snoozed (hide) and the time hasn't run out (no fork; barsd drops
+# the line early when the badge count grows, which ends the hold too)
+snoozed() {
+  local a m u
+  [ -f "$STATE_DIR/snooze.tsv" ] || return 1
+  while IFS=$'\t' read -r a m u; do   # tabs collapse in read: the count may still be empty
+    u="${u##*$'\t'}"
+    [ "$a" = "$1" ] && [ "$m" = hide ] && [[ $u =~ ^[0-9]+$ ]] && [ "$u" -gt "$NOW" ] && return 0
+  done < "$STATE_DIR/snooze.tsv"
+  return 1
 }
 
 # quiet <title> [bundle-id] -> QUIET: focus = held for the digest; call = held, call mode wins
@@ -102,6 +116,7 @@ rows() { # <i>: the card rows for the loaded toast (fill_popup toast 10 …)
   [ "$1" -lt "$N" ] && printf '󰁔\tNext\t+%s stack next\ta\n' "$SELF"
   [ "$1" -gt 1 ] && printf '󰁍\tPrevious\t+%s stack prev\ta\n' "$SELF"
   [ -n "$CLICK" ] && printf '󰏌\tOpen\t%s\ta\n' "$CLICK"
+  printf '󰒲\tSnooze %s 1h\t%s snooze "%s" hide 3600\ta\n' "$APP" "$HOME/.config/sketchybar/plugins/badges.sh" "${APP//[\"\$\`\\]/}"
   printf '󰅖\tDismiss\t%s stack dismiss\ta\n' "$SELF"
 }
 
@@ -115,6 +130,7 @@ show_new() { # after the pushes: the pill, and the card at 1 of N when no other 
 
 post() { # app title body click [icon-app] [bundle-id]
   local app="$1" title="$2" body="$3" click="$4" iapp="${5:-$1}"
+  if snoozed "$app"; then held_log "$app" "$title" "$body" "$click"; return; fi
   quiet "$title" "$6"
   if [ -n "$QUIET" ]; then
     held_log "$app" "$title" "$body" "$click"
@@ -190,6 +206,7 @@ echo "$when $key" > "$LAST"
 held="" callapp="" pushed=""
 while IFS=$'\x1f' read -r nw nb nt ns nbody; do
   na="$(app_name "$nb")"; [ -n "$ns" ] && nt="$nt · $ns"
+  if snoozed "$na"; then held_log "$na" "$nt" "$nbody" "open -a \"$na\""; continue; fi
   quiet "$nt" "$nb"
   if [ -n "$QUIET" ]; then
     held_log "$na" "$nt" "$nbody" "open -a \"$na\""; held=1

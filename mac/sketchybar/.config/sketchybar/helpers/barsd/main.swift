@@ -206,11 +206,18 @@ var callMode = FileManager.default.fileExists(atPath: "\(stateDir)/call")   // m
 func alert(_ normal: String, quiet: String = "BADGE_QUIET") -> String {   // quiet in calls and focus
     c(callMode || focus != nil ? quiet : normal)
 }
-func badgeBase() -> String { alert("BADGE_RED") }   // a badge's colour when not hovered
+// A badge's colour when not hovered: quiet in calls and focus, and always for an app kept
+// grey (snooze.tsv mode grey, 05 #38). badgeApps = the app drawn in badge.1…6 (updateBadges).
+var badgeApps: [String] = [], greyApps = Set<String>()   // main thread
+func badgeBase(_ app: String) -> String { greyApps.contains(app) ? c("BADGE_QUIET") : alert("BADGE_RED") }
+func badgeBase(item: String) -> String {
+    let i = Int(item.dropFirst("badge.".count)) ?? 0
+    return badgeBase(badgeApps.indices.contains(i - 1) ? badgeApps[i - 1] : "")
+}
 
 func hover(_ item: String, _ on: Bool) {
     if item.hasPrefix("badge.") && !item.contains(".row.") {
-        sb(anim() + ["--set", item, "background.color=\(on ? c("RED") : badgeBase())"])
+        sb(anim() + ["--set", item, "background.color=\(on ? c("RED") : badgeBase(item: item))"])
     } else {
         let v = on ? "on" : "off"
         sb(anim() + ["--set", item, "icon.highlight=\(v)", "label.highlight=\(v)"])
@@ -565,12 +572,24 @@ func axValue(_ e: AXUIElement, _ attr: String) -> CFTypeRef? {
     var v: CFTypeRef?
     return AXUIElementCopyAttributeValue(e, attr as CFString, &v) == .success ? v : nil
 }
+// Snooze (05 #38): badges.sh writes snooze.tsv = app⇥mode⇥count⇥until (mode hide | grey,
+// grey has until 0; count empty = "just snoozed"), then `bar_notify snooze`. Read on every
+// poll (tiny, no fork). hide: the badge is skipped (the rest shift left) until `until`, or
+// until its raw count grows past the stored one: then the line goes and the badge comes
+// back with a $RED border for 3 s. An empty count takes the current raw label ("0" when
+// the app has no badge, so any badge is new). Kept-grey and hidden apps mark no workspace.
+let snoozeFile = "\(stateDir)/snooze.tsv"
+var badgeFlash: [String: Int] = [:]   // app -> flash generation while its border shows (main thread)
+func grew(_ raw: String, over stored: String) -> Bool {
+    if let n = Int(raw), let m = Int(stored) { return n > m }
+    return raw != stored   // "•" and friends: any change counts as new
+}
 var lastBadges = "-"
 func updateBadges(force: Bool = false) {
     guard AXIsProcessTrusted(),
           let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
     else { return }
-    var found: [(String, String, String)] = []
+    var found: [(String, String, String)] = [], raws: [String] = []
     let root = AXUIElementCreateApplication(dock.processIdentifier)
     for list in axValue(root, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
         for item in axValue(list, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
@@ -579,20 +598,51 @@ func updateBadges(force: Bool = false) {
             let bundle = (axValue(item, kAXURLAttribute) as? URL).flatMap { Bundle(url: $0)?.bundleIdentifier } ?? ""
             var l = label
             if let n = Int(label), n > 9999 { l = "\(n / 1000)k" }
-            found.append((title, l, bundle))
+            found.append((title, l, bundle)); raws.append(label)
         }
     }
-    let sig = found.map { "\($0.0)|\($0.1)" }.joined(separator: ",")
+    let now = Int(Date().timeIntervalSince1970)
+    let lines = (readFile(snoozeFile) ?? "").split(separator: "\n").map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
+    var sn = lines.filter { $0.count == 4 && !$0[0].isEmpty && ($0[1] == "grey" || ($0[1] == "hide" && (Int($0[3]) ?? 0) > now)) }
+    var snChanged = sn.count != lines.count   // expired or malformed lines go
+    var drawn: [(String, String, String)] = [], quiet = Set<String>(), grey = Set<String>()
+    for (b, raw) in zip(found, raws) {
+        if let i = sn.firstIndex(where: { $0[0] == b.0 }) {
+            if sn[i][1] == "grey" { grey.insert(b.0); quiet.insert(b.0) }
+            else if sn[i][2].isEmpty { sn[i][2] = raw; snChanged = true; quiet.insert(b.0); continue }
+            else if grew(raw, over: sn[i][2]) {
+                sn.remove(at: i); snChanged = true
+                let g = (badgeFlash[b.0] ?? 0) + 1
+                badgeFlash[b.0] = g
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    guard badgeFlash[b.0] == g else { return }
+                    badgeFlash[b.0] = nil
+                    if let j = badgeApps.firstIndex(of: b.0) { sb(["--set", "badge.\(j + 1)", "background.border_width=0"]) }
+                }
+            } else { quiet.insert(b.0); continue }
+        }
+        drawn.append(b)
+    }
+    for i in sn.indices where sn[i][1] == "hide" && sn[i][2].isEmpty { sn[i][2] = "0"; snChanged = true }
+    if snChanged {
+        if sn.isEmpty { try? FileManager.default.removeItem(atPath: snoozeFile) }
+        else { writeFile(snoozeFile, sn.map { $0.joined(separator: "\t") + "\n" }.joined()) }
+    }
+    greyApps = grey
+    let sig = found.map { "\($0.0)|\($0.1)" }.joined(separator: ",") + "#"
+        + drawn.map { "\($0.0)|\(badgeBase($0.0))|\(badgeFlash[$0.0] != nil)" }.joined(separator: ",")
     guard force || sig != lastBadges else { return }
     lastBadges = sig
-    setBadges(found)
+    setBadges(found, quiet: quiet)
+    badgeApps = drawn.prefix(6).map { $0.0 }
     var cmd = anim()
     for i in 1...6 {
-        if i <= found.count {
-            let (app, label, bundle) = found[i - 1]
+        if i <= drawn.count {
+            let (app, label, bundle) = drawn[i - 1]
             writeFile("\(stateDir)/badge.\(i)", "\(app)\t\(label)\t\(bundle)\n")
             cmd += ["--set", "badge.\(i)", "drawing=on", "icon=\(icon(for: app))", "label=\(label)",
-                    "background.color=\(badgeBase())"]
+                    "background.color=\(badgeBase(app))", "background.border_color=\(c("RED"))",
+                    "background.border_width=\(badgeFlash[app] != nil ? 2 : 0)"]
         } else {
             cmd += ["--set", "badge.\(i)", "drawing=off"]
         }
@@ -640,15 +690,20 @@ var ack: [String: String] = {
     return a
 }()
 func saveAck() { writeFile(ackFile, ack.map { "\($0.key)\t\($0.value)\n" }.joined()) }
-func setBadges(_ found: [(String, String, String)]) {
+// quiet = Dock titles that are snoozed or kept grey (05 #38): they keep their acks but mark
+// no workspace and add no "· N unread" to peek rows (badgeKey only sees badgeByBundle/ByName).
+func setBadges(_ found: [(String, String, String)], quiet: Set<String> = []) {
     badgeList = found.map { ($0.0, $0.1, $0.2) }
     badgeByBundle = [:]; badgeByName = [:]
+    var all: [String: String] = [:]
     for b in badgeList {
+        all[b.bundle.isEmpty ? b.title : b.bundle] = b.label
+        guard !quiet.contains(b.title) else { continue }
         if b.bundle.isEmpty { badgeByName[b.title] = b.label } else { badgeByBundle[b.bundle] = b.label }
     }
     var next: [String: String] = [:]
     for (k, a) in ack {
-        guard let cur = badgeByBundle[k] ?? badgeByName[k] else { continue }   // badge gone: forget
+        guard let cur = all[k] else { continue }   // badge gone: forget
         if let n = Int(cur), let m = Int(a), n < m { next[k] = cur } else { next[k] = a }
     }
     if next != ack { ack = next; saveAck() }
@@ -1396,7 +1451,7 @@ func dispatch(_ env: [String: String]) {
             armPopup(env["ITEM"] ?? "", after: Double(env["DELAY"] ?? "") ?? popupClose)
             if env["ITEM"] == "toast" { scheduleSqueeze(after: 0.6) }
         case "cancel": cancelPopupTimer()
-        case "badges": updateBadges(force: true)
+        case "badges", "snooze": updateBadges(force: true)   // snooze: badges.sh rewrote snooze.tsv
         case "keepawake": keepAwakeTick()
         case "media": startMediaTicker(seek: Double(env["SEEK"] ?? ""))
         case "mic": audioQueue.async { micSync(deviceChange: false) }
