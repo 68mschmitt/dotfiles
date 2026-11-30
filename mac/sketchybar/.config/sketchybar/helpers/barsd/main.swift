@@ -24,7 +24,8 @@ import Foundation
 let home = FileManager.default.homeDirectoryForCurrentUser.path
 let configDir = "\(home)/.config/sketchybar"
 let stateDir = "\(home)/.cache/sketchybar"
-let riftCli = "/opt/homebrew/bin/rift-cli"
+// BARSD_RIFT_CLI: tests point this at a wrapper that serves fake workspace JSON.
+let riftCli = ProcessInfo.processInfo.environment["BARSD_RIFT_CLI"] ?? "/opt/homebrew/bin/rift-cli"
 let popupClose = 2.0
 
 // MARK: - SketchyBar I/O
@@ -675,6 +676,24 @@ func renderRift() {
         }
     }
 }
+// Workspace label: one icon per app with a superscript window count (k >= 2),
+// at most 4 apps, then " +R". The app font has no superscripts (CoreText falls
+// back), and its ASCII digits are blank glyphs, so R uses math sans-serif bold
+// digits (U+1D7EC...), which also come from fallback.
+let superDigits = ["", "", "\u{B2}", "\u{B3}", "\u{2074}", "\u{2075}", "\u{2076}", "\u{2077}", "\u{2078}", "\u{2079}"]
+func superscript(_ k: Int) -> String { k > 9 ? "\u{2079}\u{207A}" : k < 0 ? "" : superDigits[k] }
+func boldDigits(_ n: Int) -> String {
+    String(String.UnicodeScalarView(String(n).unicodeScalars.compactMap { Unicode.Scalar($0.value - 0x30 + 0x1D7EC) }))
+}
+func wsLabel(_ apps: [(name: String, n: Int)], cap: Int = 4) -> String {
+    var s = "", gap = ""
+    for a in apps.prefix(cap) {
+        s += gap + icon(for: a.name) + superscript(a.n)
+        gap = a.n > 1 ? "  " : " "   // a count hugs the next icon; widen that gap
+    }
+    if apps.count > cap { s += gap + "+" + boldDigits(apps.count - cap) }
+    return s
+}
 func applyRift(_ ws: [[String: Any]], _ mode: String) {
     var cmd = anim()
     var seenWs = Set<Int>()
@@ -687,9 +706,10 @@ func applyRift(_ ws: [[String: Any]], _ mode: String) {
         let active = w["is_active"] as? Bool ?? false
         let count = w["window_count"] as? Int ?? 0
         let disp = displayIds[(w["display_uuid"] as? String ?? "").uppercased()] ?? 1
-        var apps: [String] = []
+        var apps: [(name: String, n: Int)] = []   // first-seen order, windows per app
         for win in w["windows"] as? [[String: Any]] ?? [] {
-            if let a = win["app_name"] as? String, !apps.contains(a) { apps.append(a) }
+            guard let a = win["app_name"] as? String else { continue }
+            if let i = apps.firstIndex(where: { $0.name == a }) { apps[i].n += 1 } else { apps.append((a, 1)) }
         }
         var col = count > 0 ? c("WHITE") : c("GREY")
         var bg = "0x00ffffff"
@@ -702,7 +722,7 @@ func applyRift(_ ws: [[String: Any]], _ mode: String) {
         // Show a workspace only while it has windows, or while it is the one on
         // screen (so jumping to an empty one with Cmd+N shows where you are).
         let draw = (count > 0 || focused || active) ? "on" : "off"
-        let icons = apps.map(icon(for:)).joined(separator: " ")
+        let icons = wsLabel(apps)
         cmd += ["--set", "rift.ws.\(n)", "drawing=\(draw)", "display=\(disp)", "background.drawing=on",
                 "background.color=\(bg)", "icon.color=\(marks.contains(n) && !focused ? markColor() : col)"]
         cmd += icons.isEmpty ? ["label=", "label.drawing=off"]
