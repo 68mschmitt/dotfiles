@@ -103,10 +103,11 @@ do
     label.y_offset=-1
     padding_left=2
     padding_right=2
-    click_script="rift-cli execute workspace switch $(($sid-1))"
   )
+  # barsd handles clicks (left switch, right send, alt-right send and stay) and
+  # scroll natively; no click_script, or every click would switch twice.
   sketchybar --add item rift.ws."$sid" left --set rift.ws."$sid" "${ws[@]}" \
-             --subscribe rift.ws."$sid" "${hover[@]}"
+             --subscribe rift.ws."$sid" "${hover[@]}" mouse.exited.global mouse.clicked mouse.scrolled
   route rift.ws."$sid"
 done
 sketchybar --add bracket workspaces '/rift\.ws\..*/' --set workspaces "${island[@]}"

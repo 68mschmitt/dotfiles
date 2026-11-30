@@ -4,6 +4,8 @@
 //     instead of `script`), so hovering/clicking never forks a shell
 //   - hover highlight, popup auto-close timer (2s, reset on re-entry)
 //   - Rift workspace labels + rift_state (Rift subscriptions call `bar_notify rift`)
+//   - workspace gestures: click switches, scroll steps, right-click sends a
+//     window (⌥ = stay), with an in-process cursor hold against Rift's warps
 //   - clock/date (minute-aligned timer), front app name + per-app "last seen"
 //   - Dock badge bubbles (Accessibility, in-process, power-aware interval)
 //   - volume scroll (over volume and media) and volume_change (headphones icon),
@@ -646,6 +648,158 @@ func applyRift(_ ws: [[String: Any]], _ mode: String) {
     if settling { sicon = "󰍺"; slabel = "displays…"; scol = c("ORANGE") }
     cmd += ["--set", "rift_state", "icon=\(sicon)", "icon.color=\(scol)", "label=\(slabel)", "label.color=\(scol)"]
     sb(cmd)
+    lastWs = ws; lastMode = mode; lastWsAt = Date()
+    logFocus(ws)
+}
+
+// MARK: - Workspace gestures (scroll, left/right click on rift.ws.N)
+
+// The last query, so gestures (and later the peek) never call rift-cli to look.
+var lastWs: [[String: Any]] = [], lastMode = "", lastWsAt = Date.distantPast   // main thread
+struct WinId: Hashable {
+    let pid: Int, idx: Int
+    var arg: String { "\(idx)" }   // move-window takes the bare idx (its JSON form is rejected, rift-cli 0.8.6)
+}
+func winId(_ w: [String: Any]) -> WinId? {
+    guard let id = w["id"] as? [String: Any], let pid = id["pid"] as? Int, let idx = id["idx"] as? Int else { return nil }
+    return WinId(pid: pid, idx: idx)
+}
+func windows(_ w: [String: Any]) -> [[String: Any]] { w["windows"] as? [[String: Any]] ?? [] }
+func wsNumber(_ w: [String: Any]) -> Int { (w["index"] as? Int ?? -9) + 1 }
+
+// Focus log (D3): with focus-follows-mouse the trip to the bar crosses windows
+// and steals focus, so a right-click sends the newest window that kept focus
+// for >= 700 ms. nil = focus on an empty workspace (then nothing is sent).
+var focusLog: [(id: WinId?, since: Double)] = []   // main thread, last 8
+func logFocus(_ ws: [[String: Any]]) {
+    let f = ws.first { $0["is_focused"] as? Bool == true }
+    let id = f.flatMap { windows($0).first { $0["is_focused"] as? Bool == true } }.flatMap(winId)
+    if let last = focusLog.last, last.id == id { return }
+    focusLog.append((id, CFAbsoluteTimeGetCurrent()))
+    if focusLog.count > 8 { focusLog.removeFirst(focusLog.count - 8) }
+}
+func sendTarget() -> WinId? {
+    let alive = Set(lastWs.flatMap { windows($0).compactMap(winId) })
+    var until = CFAbsoluteTimeGetCurrent()
+    for e in focusLog.reversed() {
+        defer { until = e.since }
+        guard until - e.since >= 0.7 else { continue }
+        if e.id == nil { return nil }
+        if alive.contains(e.id!) { return e.id }
+    }
+    return focusLog.last?.id.flatMap { alive.contains($0) ? $0 : nil }   // fallback: the current one
+}
+
+// Cursor hold (port of ~/.config/rift/cursor-hold.swift, in-process): Rift's
+// mouse_follows_focus warps the pointer to the newly focused window on every
+// switch, which would pull it off the bar after one scroll notch. Sample every
+// 5 ms and undo jumps > 150 pt; then a mouse-moved event at the final spot lets
+// focus-follows-mouse act on what is really under the pointer. A second hold
+// while one runs only extends it.
+let holdQueue = DispatchQueue(label: "barsd.hold", qos: .userInteractive)
+let holdLock = NSLock()
+var holdUntil = 0.0, holding = false   // holdLock
+func mouseLocation() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+func warpCursor(_ p: CGPoint) { CGWarpMouseCursorPosition(p); CGAssociateMouseAndMouseCursorPosition(1) }
+func holdCursor(ms: Double) {
+    holdLock.lock()
+    holdUntil = max(holdUntil, CFAbsoluteTimeGetCurrent() + ms / 1000)
+    let start = !holding; holding = true
+    holdLock.unlock()
+    guard start else { return }
+    var held = mouseLocation()   // before rift-cli runs, so the warp can't win the race
+    holdQueue.async {
+        while true {
+            usleep(5000)
+            holdLock.lock()
+            let done = CFAbsoluteTimeGetCurrent() >= holdUntil
+            if done { holding = false }
+            holdLock.unlock()
+            if done { break }
+            let now = mouseLocation()
+            if hypot(now.x - held.x, now.y - held.y) > 150 { warpCursor(held) } else { held = now }
+        }
+        warpCursor(held)
+        // Preflight never prompts; without post-event access just skip the nudge.
+        if CGPreflightPostEventAccess() {
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: held, mouseButton: .left)?
+                .post(tap: .cghidEventTap)
+        }
+    }
+}
+
+// One serial queue keeps scroll steps in order; rift-cli can hang while
+// displays settle, hence the timeout.
+let gestureQueue = DispatchQueue(label: "barsd.gesture", qos: .userInteractive)
+func rift(_ args: [String], then: (() -> Void)? = nil) {
+    gestureQueue.async {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        _ = run(riftCli, args, timeout: 3)
+        if debug { log("rift-cli \(args.joined(separator: " ")) \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)) ms") }
+        if let then = then { DispatchQueue.main.async(execute: then) }
+    }
+}
+func switchWorkspace(_ n: Int) {
+    holdCursor(ms: 400)
+    rift(["execute", "workspace", "switch", "\(n - 1)"])
+}
+
+// 18 · Scroll: one step per event, then 250 ms deaf; steps through the drawn
+// workspaces of the hovered item's display only and stops at the ends (D4).
+// Within a gesture it steps on from the optimistic target (cleared 1 s after
+// the last notch), since the query lags behind the switches.
+var scrollStepAt = 0.0, scrollLastAt = 0.0, scrollTarget: (disp: String, n: Int)?   // main thread
+func scrollWorkspace(_ name: String, _ env: [String: String]) {
+    let now = CFAbsoluteTimeGetCurrent(), quiet = now - scrollLastAt >= 1
+    scrollLastAt = now
+    guard !settling, now - scrollStepAt >= 0.25, let d = Double(env["SCROLL_DELTA"] ?? ""), d != 0,
+          let n = Int(name.dropFirst("rift.ws.".count)),
+          let disp = lastWs.first(where: { wsNumber($0) == n })?["display_uuid"] as? String else { return }
+    let mine = lastWs.filter { $0["display_uuid"] as? String == disp }
+    let shown = mine.first { $0["is_focused"] as? Bool == true } ?? mine.first { $0["is_active"] as? Bool == true }
+    guard let from = (!quiet && scrollTarget?.disp == disp ? scrollTarget?.n : nil) ?? shown.map(wsNumber) else { return }
+    // drawn = has windows, or is the one on screen (applyRift's rule, with the target as "on screen")
+    let drawn = mine.filter { ($0["window_count"] as? Int ?? 0) > 0 || wsNumber($0) == from }.map(wsNumber).sorted()
+    guard let i = drawn.firstIndex(of: from) else { return }
+    let j = i + (d < 0 ? 1 : -1)   // SCROLL_DELTA < 0 -> higher number
+    if debug { log("scroll \(name) delta=\(d) from=\(from) drawn=\(drawn) -> \(drawn.indices.contains(j) ? "\(drawn[j])" : "end")") }
+    guard drawn.indices.contains(j) else { return }
+    scrollStepAt = now
+    scrollTarget = (disp, drawn[j])
+    switchWorkspace(drawn[j])
+}
+
+// Flash an item's border in $ACCENT for 1 s (a colour set, not an animation).
+var flashGen: [String: Int] = [:]   // main thread
+func flash(_ item: String) {
+    let g = (flashGen[item] ?? 0) + 1
+    flashGen[item] = g
+    sb(["--set", item, "background.border_color=\(c("ACCENT"))", "background.border_width=1"])
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+        if flashGen[item] == g { sb(["--set", item, "background.border_width=0"]) }
+    }
+}
+
+// 19 · Clicks: left switches; right sends the intended window there and
+// follows (Meta+Shift+N); ⌥-right sends it and stays, pointer held
+// (Meta+Ctrl+N, like move-stay.sh). Other buttons do nothing.
+func clickWorkspace(_ name: String, _ env: [String: String]) {
+    guard let n = Int(name.dropFirst("rift.ws.".count)), (1...9).contains(n) else { return }
+    if debug { log("click \(name) BUTTON=\(env["BUTTON"] ?? "-") MODIFIER=\(env["MODIFIER"] ?? "-")") }
+    scrollTarget = nil
+    switch env["BUTTON"] {
+    case "left":
+        switchWorkspace(n)
+    case "right":
+        guard !settling, let id = sendTarget() else { return }
+        if lastWs.first(where: { windows($0).contains { winId($0) == id } }).map(wsNumber) == n { return }
+        let stay = env["MODIFIER"] == "alt" || NSEvent.modifierFlags.contains(.option)
+        if debug { log("send \(id.arg) -> \(n) \(stay ? "stay" : "follow") log=\(focusLog.map { "\($0.id?.idx ?? 0)" })") }
+        if stay { holdCursor(ms: 400) }
+        rift(["execute", "workspace", "move-window", "\(n - 1)", id.arg] + (stay ? [] : ["--follow"])) { flash(name) }
+    default:
+        break
+    }
 }
 
 // MARK: - Event dispatch
@@ -690,8 +844,12 @@ func dispatch(_ env: [String: String]) {
         else if isPart(name, of: open) { armPopup(open, after: popupClose) }
     case "mouse.exited.global":
         if popupOpen() == name { armPopup(name, after: popupClose) }
+    case "mouse.clicked" where name.hasPrefix("rift.ws.") && !name.contains(".row."):
+        clickWorkspace(name, env)
     case "mouse.clicked":
         cancelPopupTimer(); spawnScript(name, env)
+    case "mouse.scrolled" where name.hasPrefix("rift.ws.") && !name.contains(".row."):
+        scrollWorkspace(name, env)
     case "mouse.scrolled" where name == "volume" || name == "media":
         scrollVolume(env)
     case "volume_change" where name == "volume":
@@ -701,7 +859,13 @@ func dispatch(_ env: [String: String]) {
     case "front_app_switched" where name == "front_app":
         frontApp(env["INFO"] ?? "")
     case "display_change" where name == "barsd.events":
-        refreshDisplays(); beginSettle(); scheduleRift()
+        // SketchyBar also sends this whenever the active display changes (focus
+        // or the pointer crossing monitors); only a changed display set or
+        // arrangement needs the settle loop (which also mutes the gestures).
+        let before = displayIds
+        refreshDisplays()
+        if displayIds != before || settling { beginSettle() }
+        scheduleRift()
     case "system_woke" where name == "barsd.events":
         updateClock(); updateBadges(force: true); scheduleRift()
     case "forced" where name == "barsd.events":
