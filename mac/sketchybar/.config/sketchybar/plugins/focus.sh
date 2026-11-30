@@ -6,6 +6,8 @@
 #   click on the clock: left = the focus menu, right = the agenda (05 D1; the date
 #   item and the menu's last row open it too)
 #   focus.sh start <min> | extend <min> | stop
+#   the `held` pill (toast.sh shows "N held" while toasts are held): a click opens the focus
+#   menu (phase 3: the held list); it hides at the end and comes back after a reload.
 # State: $STATE_DIR/focus = start⇥end⇥source (manual; macos = a macOS Focus, end 0).
 source "$HOME/.config/sketchybar/plugins/lib.sh"
 handle_hover && exit 0
@@ -34,7 +36,7 @@ menu() {
   if running; then
     hm t "$end"
     printf '󰓾\tFocus · %dm left · until %s\t\th\n' $(( (end - now + 59) / 60 )) "$t"
-    held=$(awk -F'\t' -v s="$start" '$5 >= s { n++ } END { print n + 0 }' "$STATE_DIR/held.tsv" 2>/dev/null)
+    held=$(held_count "$start")
     printf '󰂛\t%s held so far\t\tr\n' "${held:-0}"   # phase 3 adds the click: +focus.sh held
     printf '󰐕\t+15 min\t%s extend 15\ta\n' "$PLUGINS/focus.sh"
     printf '󰓛\tEnd now\t%s stop\ta\n' "$PLUGINS/focus.sh"
@@ -56,16 +58,19 @@ menu() {
 
 case "$1" in
   start) [[ $2 =~ ^[0-9]+$ ]] && [ "$2" -gt 0 ] || exit 1
-         write_focus "$now" $((now + $2 * 60)); [ "$(popup_current)" = clock ] && popup_close clock ;;
+         write_focus "$now" $((now + $2 * 60)); sketchybar --set held drawing=off   # counts restart
+         [ "$(popup_current)" = clock ] && popup_close clock ;;
   extend) [[ $2 =~ ^[0-9]+$ ]] && running || exit 0
           write_focus "$start" $((end + $2 * 60)) ;;
   stop) running || exit 0
         write_focus "$start" "$now" ;;   # barsd ends it at once (focus.done, "· done")
   *) case "$SENDER" in
        mouse.clicked)
-         [ "$BUTTON" = right ] && NAME=date exec "$PLUGINS/agenda.sh"
+         [ "$BUTTON" = right ] && [ "$NAME" = clock ] && NAME=date exec "$PLUGINS/agenda.sh"
          menu | fill_popup clock 12 toggle ;;
-       focus_end) ;;   # phase 3: the digest
-     esac ;;            # other senders ("forced" on reload) do nothing
+       focus_end) sketchybar $(anim) --set held drawing=off ;;   # phase 3: the digest first
+       forced) [ "$NAME" = held ] && in_focus && n=$(held_count "$FOCUS_START") && [ "$n" -gt 0 ] &&
+                 sketchybar --set held drawing=on label="$n held" ;;   # reload: the pill comes back
+     esac ;;            # other senders do nothing
 esac
 exit 0

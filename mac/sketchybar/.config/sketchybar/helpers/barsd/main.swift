@@ -187,10 +187,12 @@ func armPopup(_ item: String, after delay: Double) {
 
 // MARK: - Hover
 
-// Call mode (av.sh writes $STATE_DIR/call, then `bar_notify call ON=1|0`): badge pills
-// and workspace marks turn grey (01 D6, 03 D1).
+// Call mode (av.sh writes $STATE_DIR/call, then `bar_notify call ON=1|0`) and focus blocks
+// (packet 05, `focus` below): badge pills and workspace marks turn grey (01 D6, 03 D1).
 var callMode = FileManager.default.fileExists(atPath: "\(stateDir)/call")   // main thread; survives reloads
-func alert(_ normal: String, quiet: String = "BADGE_QUIET") -> String { c(callMode ? quiet : normal) }   // quiet in calls
+func alert(_ normal: String, quiet: String = "BADGE_QUIET") -> String {   // quiet in calls and focus
+    c(callMode || focus != nil ? quiet : normal)
+}
 func badgeBase() -> String { alert("BADGE_RED") }   // a badge's colour when not hovered
 
 func hover(_ item: String, _ on: Bool) {

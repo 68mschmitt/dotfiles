@@ -201,6 +201,17 @@ sketchybar --add item toast center \
 route toast toast.sh
 add_rows toast 10 label.max_chars=60
 
+# Held pill (packet 05): during a focus block toast.sh holds every toast in held.tsv and
+# shows "N held" here instead of a card. updates=on: focus.sh restores it on reload (forced).
+sketchybar --add item held center \
+           --set held drawing=off updates=on icon=󰂛 icon.color=$GREY \
+                 label.color=$GREY label.font="Hack Nerd Font:Bold:12.0" \
+                 background.color=$ISLAND_BG background.border_color=$ISLAND_BORDER \
+                 background.border_width=1 background.corner_radius=11 background.height=24 \
+                 icon.padding_left=10 label.padding_right=12 \
+           --subscribe held "${popup_owner[@]}"
+route held focus.sh   # click: the focus menu (phase 3: the held list, or the digest when done)
+
 ##### Right: system metrics (added right-to-left) #####
 # Every metric has a click popup ("mini app"); cpu/memory/network popups start
 # with a live history graph fed by the providers.
@@ -340,7 +351,7 @@ sketchybar --add item power right \
 # off the screen edge.
 align=()
 for it in battery volume network disk memory cpu ai gh.prs media; do align+=(--set "$it" popup.align=right); done
-for it in date clock meeting toast badge.1 badge.2 badge.3 badge.4 badge.5 badge.6; do align+=(--set "$it" popup.align=center); done
+for it in date clock meeting toast held badge.1 badge.2 badge.3 badge.4 badge.5 badge.6; do align+=(--set "$it" popup.align=center); done
 sketchybar "${align[@]}"
 
 ##### Start #####

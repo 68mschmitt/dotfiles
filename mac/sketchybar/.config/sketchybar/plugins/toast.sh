@@ -6,6 +6,9 @@
 # The card only opens when no other popup is open (otherwise just the pill).
 # Call mode (lib.sh in_call): no card and no title, only "<app> · N new"; each toast goes to
 # held.tsv (held_log) for the catch-up card.
+# Focus block (lib.sh in_focus, packet 05): no card and no toast pill either; each toast goes
+# to held.tsv and the `held` pill counts them ("N held" since the block started). Focus wins
+# over a call for the pill; the catch-up card still lists them (it reads held.tsv by time).
 # barsd hides both after SHOW seconds, pauses while hovered, 2s after leaving.
 # Click on the pill = recent notifications across apps.
 source "$HOME/.config/sketchybar/plugins/lib.sh"
@@ -34,9 +37,15 @@ held_pill() { # app [icon-app]: N = the app's held.tsv rows since the call start
   "$BAR_NOTIFY" arm ITEM=toast DELAY=$SHOW
 }
 
+quiet_pill() { # app [icon-app], after held_log: the focus `held` pill, else the call pill
+  if [ -n "$FOCUS_START" ]; then
+    sketchybar $(anim) --set held drawing=on label="$(held_count "$FOCUS_START") held"
+  else held_pill "$@"; fi
+}
+
 post() { # app title body click [icon-app]
   local app="$1" title="$2" body="$3" click="$4" iapp="${5:-$1}" short
-  if in_call; then held_log "$app" "$title" "$body" "$click"; held_pill "$app" "$iapp"; return; fi
+  if in_focus || in_call; then held_log "$app" "$title" "$body" "$click"; quiet_pill "$app" "$iapp"; return; fi
   __icon_map "$iapp"
   short="$title"; [ ${#short} -gt 40 ] && short="${short:0:39}…"
   sketchybar $(anim) --set toast drawing=on icon="$icon_result" label="$app · $short"
@@ -93,13 +102,13 @@ echo "$when $key" > "$LAST"
 
 IFS=$'\x1f' read -r title subtitle body <<< "$(awk -F'\t' '{print $3 "\x1f" $4 "\x1f" $5}' <<< "$newest")"
 app="$(app_name "$b")"
-if in_call; then   # hold every new one (oldest first), the pill names the newest's app
+if in_focus || in_call; then   # hold every new one (oldest first), the pill names the newest's app
   delivered | awk -F'\t' -v t="$last_when" '$2 > t { r[++n] = $1 "\x1f" $3 "\x1f" $4 "\x1f" $5 }
                                             END { while (n) print r[n--] }' |
     while IFS=$'\x1f' read -r nb nt ns nbody; do
       na="$(app_name "$nb")"; held_log "$na" "${nt}${ns:+ · $ns}" "$nbody" "open -a \"$na\""
     done
-  held_pill "$app"; exit 0
+  quiet_pill "$app"; exit 0
 fi
 count="$(delivered | awk -F'\t' -v t="$last_when" '$2 > t' | wc -l | tr -d ' ')"
 [ "${count:-1}" -gt 1 ] && app="$app (+$((count - 1)))"

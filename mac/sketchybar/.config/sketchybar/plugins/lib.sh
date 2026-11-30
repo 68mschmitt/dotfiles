@@ -218,11 +218,30 @@ join_url() {
 # in_call: call mode is on (av.sh writes $STATE_DIR/call)
 in_call() { [ -f "$STATE_DIR/call" ]; }
 
-# held_log <app> <title> <body> <click>: a toast held back during a call (packet 05: focus too)
-# -> held.tsv (app⇥title⇥body⇥click⇥epoch, mode 600, oldest first; tabs/newlines become spaces).
-held_log() {
-  local f="$STATE_DIR/held.tsv" a=("$1" "$2" "$3" "$4") i
-  for i in 0 1 2 3; do a[i]="${a[i]//$'\t'/ }"; a[i]="${a[i]//$'\n'/ }"; done
-  [ -f "$f" ] || { : > "$f"; chmod 600 "$f"; }
-  printf '%s\t%s\t%s\t%s\t%s\n' "${a[@]}" "$(date +%s)" >> "$f"
+# in_focus: a focus block (packet 05; focus.sh writes $STATE_DIR/focus = start⇥end⇥source,
+# barsd removes it at the end) or a macOS Focus (source macos, end 0) is on. Sets FOCUS_START.
+in_focus() {
+  local f="$STATE_DIR/focus" s e src
+  [ -f "$f" ] && IFS=$'\t' read -r s e src < "$f" && [[ $s =~ ^[0-9]+$ && $e =~ ^[0-9]+$ ]] || return 1
+  [ "$src" = macos ] || { [ "$src" = manual ] && [ "$e" -gt "$(date +%s)" ]; } || return 1
+  FOCUS_START=$s
 }
+
+# held_log <app> <title> <body> <click>: a toast held back during a call or a focus block
+# -> held.tsv (app⇥title⇥body⇥click⇥epoch, mode 600, oldest first; tabs/newlines become spaces).
+# Rows older than 48 h are pruned on write (only when the oldest one is that old).
+held_log() {
+  local f="$STATE_DIR/held.tsv" a=("$1" "$2" "$3" "$4") i now first tab=$'\t'
+  for i in 0 1 2 3; do a[i]="${a[i]//$'\t'/ }"; a[i]="${a[i]//$'\n'/ }"; done
+  now=$(date +%s)
+  [ -f "$f" ] || { : > "$f"; chmod 600 "$f"; }
+  IFS= read -r first < "$f"; first="${first##*$tab}"
+  if [[ $first =~ ^[0-9]+$ ]] && [ "$first" -lt $((now - 172800)) ]; then
+    : > "$f.tmp"; chmod 600 "$f.tmp"
+    awk -F'\t' -v c=$((now - 172800)) '$5 >= c' "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "${a[@]}" "$now" >> "$f"
+}
+
+# held_count <since>: held.tsv rows logged at or after <since> (the focus `held` pill, menus)
+held_count() { awk -F'\t' -v s="$1" '$5 >= s + 0 { n++ } END { print n + 0 }' "$STATE_DIR/held.tsv" 2>/dev/null || echo 0; }
