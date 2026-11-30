@@ -268,3 +268,64 @@ held_log() {
 
 # held_count <since>: held.tsv rows logged at or after <since> (the focus `held` pill, menus)
 held_count() { awk -F'\t' -v s="$1" '$5 >= s + 0 { n++ } END { print n + 0 }' "$STATE_DIR/held.tsv" 2>/dev/null || echo 0; }
+
+# snoozed <app>: its badge is snoozed (badges.sh, snooze.tsv mode hide) and the time hasn't run
+# out at $NOW (the caller sets it; no fork). barsd drops the line early when the badge count
+# grows, which ends the hold too. toast.sh holds its toasts; the away card skips its row.
+snoozed() {
+  local a m u
+  [ -f "$STATE_DIR/snooze.tsv" ] || return 1
+  while IFS=$'\t' read -r a m u; do   # tabs collapse in read: the count may still be empty
+    u="${u##*$'\t'}"
+    [ "$a" = "$1" ] && [ "$m" = hide ] && [[ $u =~ ^[0-9]+$ ]] && [ "$u" -gt "$NOW" ] && return 0
+  done < "$STATE_DIR/snooze.tsv"
+  return 1
+}
+
+##### Cards: catch-up (catchup.sh), focus digest (focus.sh), while you were away (away.sh) #####
+# Same conventions on all three: header (h), app rows with the app-font icon (r@), GitHub rows,
+# "+ k more" (m), and the last row "Open each · Dismiss".
+
+# card_dur <var> <seconds>: "53m" / "1h 5m" (rounded, at least 1m; no fork)
+card_dur() {
+  local m=$(( ($2 + 30) / 60 )); [ $m -lt 1 ] && m=1
+  if [ $m -ge 60 ]; then printf -v "$1" '%dh %dm' $((m / 60)) $((m % 60)); else printf -v "$1" '%dm' $m; fi
+}
+
+# card_gh <title> <body>: a GitHub event (gh_events: "Review requested · repo #1", body
+# "@who — PR title") -> icon, st and label ("… · @who"), set in the caller's scope
+card_gh() {
+  label="$1"; [[ $2 == @*" — "* ]] && label+=" · ${2%% — *}"
+  case "$1" in
+    "Review requested"*) icon=󰳐 st=y ;; "CI passed"*) icon=󰄬 st=g ;; "CI failed"*) icon=󰅖 st=x ;;
+    *) icon=󰊤 st=r ;;
+  esac
+}
+
+# card_end <clicks>: the last row. With targets ("; "-joined): "Open each · Dismiss", a click
+# opens every one, ⌥-click only dismisses; without: a plain Dismiss.
+card_end() {
+  if [ -n "$1" ]; then printf '󰏌\tOpen each · Dismiss\t[ "$MODIFIER" = alt ] || { %s; }\ta\n' "$1"
+  else printf '󰅖\tDismiss\t\ta\n'; fi
+}
+
+# gh_events <old gh.json> <new gh.json>: new review requests and CI state changes on your PRs,
+# one "title\x1fbody\x1furl" line each (gh.sh announce after a fetch; the away card against
+# gh.sleep.json)
+gh_events() {
+  jq -r --slurpfile old "$1" '
+    def short: split("/") | last;
+    def who: sub("-aderant$"; "") | sub("\\[bot\\]$"; "");
+    def ci: .commits.nodes[0].commit.statusCheckRollup.state // "NONE";
+    ($old[0].reviews.nodes | map(.url)) as $seen
+    | ($old[0].mine.nodes | map({key: .url, value: ci}) | from_entries) as $was
+    | (.reviews.nodes[] | select(.url as $u | $seen | index($u) | not)
+        | ["Review requested · \(.repository.nameWithOwner | short) #\(.number)",
+           "@\(.author.login | who) — \(.title)", .url]),
+      (.mine.nodes[] | ci as $now | $was[.url] as $before
+        | select($before != null and $before != $now and ($now == "FAILURE" or $now == "ERROR"
+                 or ($now == "SUCCESS" and $before != "SUCCESS")))
+        | [(if $now == "SUCCESS" then "CI passed" else "CI failed" end) + " · \(.repository.nameWithOwner | short) #\(.number)",
+           .title, .url])
+    | join("\u001f")' "$2" 2>/dev/null
+}

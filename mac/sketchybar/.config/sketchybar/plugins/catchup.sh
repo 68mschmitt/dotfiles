@@ -35,8 +35,7 @@ while IFS= read -r l; do rows+=("$l"); done < <(awk -F'\t' -v s="$from" '
 ev="$(awk -F'\t' -v s="$start" -v e="$end" '{ o = ($2 < e ? $2 : e) - ($1 > s ? $1 : s)
         if (o > best) { best = o; t = $3 } } END { if (best > 0) print t }' "$STATE_DIR/agenda.tsv" 2>/dev/null)"
 title="${ev:-${title:-the call}}"; fit title 40
-m=$(( (end - start + 30) / 60 )); [ $m -lt 1 ] && m=1
-[ $m -ge 60 ] && d="$((m / 60))h $((m % 60))m" || d="${m}m"
+card_dur d $((end - start))
 
 # a hidden item draws no popup: show a stand-in until the card closes, then let meeting.sh redo it
 hidden=""; [ "$(sketchybar --query meeting | jq -r .geometry.drawing)" = on ] ||
@@ -50,12 +49,7 @@ all="" i=0 q1="“" q2="”"
     IFS=$'\x1f' read -r kind app n t b c <<< "$r"
     [ -n "$c" ] && [[ $'\n'$all$'\n' != *$'\n'"$c"$'\n'* ]] && all+="${all:+$'\n'}$c"
     i=$((i + 1)); [ $i -gt $room ] && continue
-    if [ "$kind" = g ]; then   # "Review requested · repo #1" + " · @who" (body "@who — PR title")
-      label="$t"; [[ $b == @*" — "* ]] && label+=" · ${b%% — *}"
-      case "$t" in
-        "Review requested"*) icon=󰳐 st=y ;; "CI passed"*) icon=󰄬 st=g ;; "CI failed"*) icon=󰅖 st=x ;;
-        *) icon=󰊤 st=r ;;
-      esac
+    if [ "$kind" = g ]; then card_gh "$t" "$b"   # "Review requested · repo #1 · @who"
     else
       __icon_map "$app"; icon="$icon_result" st=r@; [ "$icon" = ":default:" ] && icon=󰍡 st=r
       # (no quotes inside ${b:+…}: bash mangles multibyte text there in UTF-8 locales)
@@ -65,8 +59,7 @@ all="" i=0 q1="“" q2="”"
     printf '%s\t%s\t%s\t%s\n' "$icon" "$label" "$c" "$st"
   done
   [ $i -gt $room ] && printf '\t+ %d more\t\tm\n' $((i - room))
-  if [ -n "$all" ]; then printf '󰏌\tOpen each · Dismiss\t[ "$MODIFIER" = alt ] || { %s; }\ta\n' "${all//$'\n'/; }"
-  else printf '󰅖\tDismiss\t\ta\n'; fi
+  card_end "${all//$'\n'/; }"
 } | fill_popup meeting $MAX on
 "$BAR_NOTIFY" arm ITEM=meeting DELAY=$SHOW
 [ -n "$hidden" ] && ( iv=2; [ "$(power_profile)" = lowpower ] && iv=5

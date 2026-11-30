@@ -21,3 +21,7 @@ FOCUS_VIP_TITLES=("%s" "New message from %s")
 # Toast title prefixes that break through, and in the same order their menu row ("<icon> <label>").
 FOCUS_PASS_TITLE_PREFIXES=("CI failed · ")
 FOCUS_PASS_LABELS=("󰅖 CI failures on your pull requests")
+
+# While you were away (D6): the wake/unlock card after at least this many seconds of system sleep
+# or screen lock. barsd reads this line at start and on reload (a plain number).
+AWAY_MIN=900

@@ -12,6 +12,8 @@
 # no other popup is open (it closes SHOW s later, paused while hovered); else the pill reads
 # "Focus done · N" and a click opens it. Nothing held: no card. During a call (05 D8) no card
 # either: focus.digest_pending (start⇥end) makes catchup.sh's card cover the block too.
+# A block that ends while away (asleep or locked: barsd passes AWAY=1) is a row on the away
+# card (away.sh) instead.
 # State: $STATE_DIR/focus = start⇥end⇥source (manual; macos = a macOS Focus, end 0);
 # focus.done (barsd) = the last finished block, same format.
 source "$HOME/.config/sketchybar/plugins/lib.sh"
@@ -109,12 +111,7 @@ render() {
          i=$((i + 1)); printf '\t%s\t\ts\n' "$t" ;;
       r) [ -n "$full" ] && continue
          i=$((i + 1))
-         if [ "$app" = GitHub ]; then   # gh.sh: "Review requested · repo #1", body "@who — PR title"
-           label="$t"; [[ $b == @*" — "* ]] && label+=" · ${b%% — *}"
-           case "$t" in
-             "Review requested"*) icon=󰳐 st=y ;; "CI passed"*) icon=󰄬 st=g ;; "CI failed"*) icon=󰅖 st=x ;;
-             *) icon=󰊤 st=r ;;
-           esac
+         if [ "$app" = GitHub ]; then card_gh "$t" "$b"   # gh.sh: "Review requested · repo #1 · @who"
          else
            __icon_map "$app"; icon="$icon_result" st=r@; [ "$icon" = ":default:" ] && icon=󰍡 st=r
            # (no multibyte text inside ${v:+…}: bash mangles it in UTF-8 locales)
@@ -127,15 +124,13 @@ render() {
     esac
   done
   [ $more -gt 0 ] && printf '\t+ %d more\t\tm\n' $more
-  if [ -n "$all" ]; then printf '󰏌\tOpen each · Dismiss\t[ "$MODIFIER" = alt ] || { %s; }\ta\n' "$all"
-  else printf '󰅖\tDismiss\t\ta\n'; fi
+  card_end "$all"
 }
 
 # the last finished block (focus.done) -> ds de, false when there is none
 done_block() { ds="" de=""; [ -f "$DONE" ] && IFS=$'\t' read -r ds de _ < "$DONE"; [[ $ds =~ ^[0-9]+$ && $de =~ ^[0-9]+$ ]]; }
 show_digest() { # mode: the finished block's digest (after gather "$ds" "$de") on the clock popup
-  local m=$(( (de - ds + 30) / 60 )) d; [ $m -lt 1 ] && m=1
-  [ $m -ge 60 ] && d="$((m / 60))h $((m % 60))m" || d="${m}m"
+  local d; card_dur d $((de - ds))
   render 󰗠 "Focus done · $d · $HN held" | fill_popup clock $MAX "$1"
 }
 hide_pill() { in_focus || sketchybar $(anim) --set held drawing=off; }   # a new block keeps its own
@@ -160,6 +155,9 @@ case "$1" in
        mouse.clicked)
          [ "$BUTTON" = right ] && [ "$NAME" = clock ] && NAME=date exec "$PLUGINS/agenda.sh"
          if [ "$NAME" = held ]; then   # the pill: the held list, or the digest once the block is done
+           # "Away · <gap>": the away card that waited for a free popup (away.sh, away.pending)
+           [ -f "$STATE_DIR/away.pending" ] &&
+             [[ $(sketchybar --query held | jq -r .label.value) == "Away · "* ]] && exec "$PLUGINS/away.sh" show
            if in_focus; then
              gather "$FOCUS_START" "$now"; render 󰂛 "Held so far · $HN" | fill_popup clock $MAX toggle; exit 0
            elif done_block && gather "$ds" "$de" && [ "$HN" -gt 0 ]; then
@@ -174,6 +172,8 @@ case "$1" in
            p=""; [ -f "$PENDING" ] && IFS=$'\t' read -r p _ < "$PENDING"
            [[ $p =~ ^[0-9]+$ ]] && [ "$p" -lt "$ds" ] && ds=$p   # an earlier block in the same call
            printf '%s\t%s\n' "$ds" "$de" > "$PENDING"; hide_pill
+         elif [ -n "$AWAY" ]; then   # ended while asleep or locked (barsd): the away card's row opens
+           hide_pill                 # it, or barsd re-runs this without AWAY after a short away
          elif p="$(popup_current)"; [ -z "$p" ] || [ "$p" = clock ]; then   # the clock's own menu gives way
            show_digest on; "$BAR_NOTIFY" arm ITEM=clock DELAY=$SHOW; hide_pill
          else

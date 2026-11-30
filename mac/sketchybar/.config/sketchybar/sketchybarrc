@@ -112,9 +112,10 @@ do
 done
 sketchybar --add bracket workspaces '/rift\.ws\..*/' --set workspaces "${island[@]}"
 
-# Hidden drivers: barsd's global events, monitor re-assignment
+# Hidden drivers: barsd's global events, monitor re-assignment. barsd handles barsd.events
+# itself; its route (away.sh) is only spawned for the away card (05 #40, after sleep or lock).
 sketchybar --add item barsd.events left --set barsd.events drawing=off updates=on \
-           --subscribe barsd.events display_change system_woke \
+           --subscribe barsd.events display_change system_woke system_will_sleep \
            --add item rift_displays left \
            --set rift_displays drawing=off updates=on script="$HOME/.config/rift/assign-workspaces.py" \
            --subscribe rift_displays display_change
@@ -132,7 +133,7 @@ sketchybar --add item rift_state left \
 # rift_state: barsd scrolls the layout and balances on right-click (flash =
 # a border on its clear background); left-click opens rift_state.sh's popup.
 # front_app: barsd sets the label; a click opens front_app.sh's window actions.
-route barsd.events; route rift_state rift_state.sh; route front_app front_app.sh
+route barsd.events away.sh; route rift_state rift_state.sh; route front_app front_app.sh
 add_rows rift_state 20 label.max_chars=72
 add_rows front_app 14 label.max_chars=72
 

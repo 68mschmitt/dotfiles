@@ -56,17 +56,7 @@ focus_pill() { # after held_log during focus: the `held` pill, N = held.tsv rows
   "$BAR_NOTIFY" squeeze   # barsd re-checks the room (main.swift "Squeeze")
 }
 
-# snoozed <app>: its badge is snoozed (hide) and the time hasn't run out (no fork; barsd drops
-# the line early when the badge count grows, which ends the hold too)
-snoozed() {
-  local a m u
-  [ -f "$STATE_DIR/snooze.tsv" ] || return 1
-  while IFS=$'\t' read -r a m u; do   # tabs collapse in read: the count may still be empty
-    u="${u##*$'\t'}"
-    [ "$a" = "$1" ] && [ "$m" = hide ] && [[ $u =~ ^[0-9]+$ ]] && [ "$u" -gt "$NOW" ] && return 0
-  done < "$STATE_DIR/snooze.tsv"
-  return 1
-}
+# snoozed <app> (lib.sh): a snoozed app's toasts are held, never pushed
 
 # quiet <title> [bundle-id] -> QUIET: focus = held for the digest; call = held, call mode wins
 # even for a break-through (05 #36); empty = a normal card. FOCUS_START is set below (in_focus).

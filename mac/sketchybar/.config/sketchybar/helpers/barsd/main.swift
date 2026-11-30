@@ -277,7 +277,89 @@ func finishFocus(_ f: FocusBlock) {
     focusDoneTimer = done
     DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: done)
     renderClock(); updateBadges(force: true)
-    spawnScript("clock", ["NAME": "clock", "SENDER": "focus_end"])   // rare: the digest (phase 3)
+    // rare: the digest (phase 3); while away (asleep, locked, or the card is due) the away
+    // card carries it instead, and a short away period re-runs focus_end without AWAY
+    var env = ["NAME": "clock", "SENDER": "focus_end"]
+    if awaySince() != nil || awayTimer != nil { env["AWAY"] = "1"; awayFocusHeld = true }
+    spawnScript("clock", env)
+}
+
+// MARK: - Away (packet 05 #40, D6)
+
+// An away period is system sleep or a screen lock. It starts at system_will_sleep or
+// com.apple.screenIsLocked: sleep_at = its epoch, gh.json is copied to gh.sleep.json (the
+// GitHub diff's baseline); a lock before the sleep keeps the earlier start. It ends at
+// system_woke unless the screen is still locked, else at com.apple.screenIsUnlocked. When it
+// lasted >= AWAY_MIN (focus_rules.sh, default 900 s), barsd spawns plugins/away.sh 4 s later
+// (gh.sh refetches on wake): SENDER=away SLEPT=<start> WOKE=<end>, FOCUS_END=1 when a block's
+// digest was held back for it (finishFocus, AWAY=1). Distributed notifications
+// and file reads only: no fork, no polling. Back within those 4 s and away again = one period.
+let sleepAtFile = "\(stateDir)/sleep_at"
+// tests: BARSD_LOCK_NOTE=<prefix> listens for <prefix>Locked/Unlocked instead (posting the real
+// names would reach every app: chat presence, password managers)
+let lockNote = ProcessInfo.processInfo.environment["BARSD_LOCK_NOTE"] ?? "com.apple.screenIs"
+var awayMin = 900.0
+var awayTimer: DispatchWorkItem?, awayPendingSince = 0.0, lockNoted = false   // main thread
+var awayFocusHeld = false   // a block's focus_end ran with AWAY=1 during this away period
+func loadAwayMin() {
+    awayMin = 900
+    for line in (readFile("\(configDir)/focus_rules.sh") ?? "").split(separator: "\n") {
+        let l = line.trimmingCharacters(in: .whitespaces)
+        guard l.hasPrefix("AWAY_MIN=") else { continue }
+        if let v = Double(l.dropFirst(9).prefix { $0.isNumber }), v > 0 { awayMin = v }
+    }
+}
+func screenLocked() -> Bool {
+    lockNoted || ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false)
+}
+func awaySince() -> Double? {
+    readFile(sleepAtFile).flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+}
+func awayBegin() {
+    guard awaySince() == nil else { return }
+    var at = Date().timeIntervalSince1970
+    if let t = awayTimer {   // the card was due: keep that period and its GitHub baseline
+        t.cancel(); awayTimer = nil; at = awayPendingSince
+    } else {
+        let gh = "\(stateDir)/gh.json", copy = "\(stateDir)/gh.sleep.json"
+        try? FileManager.default.removeItem(atPath: copy)
+        try? FileManager.default.copyItem(atPath: gh, toPath: copy)
+    }
+    writeFile(sleepAtFile, "\(Int(at))\n")
+}
+func awayEnd() {
+    let since = awaySince()
+    try? FileManager.default.removeItem(atPath: sleepAtFile)
+    guard let at = since else { return }
+    let now = Date().timeIntervalSince1970
+    if now - at >= awayMin {
+        awayPendingSince = at
+        let work = DispatchWorkItem {
+            awayTimer = nil
+            let held = awayFocusHeld; awayFocusHeld = false   // FOCUS_END=1: the card's focus row
+            spawnScript("barsd.events", ["NAME": "barsd.events", "SENDER": "away", "FOCUS_END": held ? "1" : "",
+                                         "SLEPT": "\(Int(at))", "WOKE": "\(Int(now))"])
+        }
+        awayTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+    } else if awayFocusHeld {   // a block ended in a short away: its own digest now
+        awayFocusHeld = false
+        spawnScript("clock", ["NAME": "clock", "SENDER": "focus_end"])
+    }
+}
+func startAwayWatch() {
+    loadAwayMin()
+    if screenLocked() { awayBegin() }
+    else { try? FileManager.default.removeItem(atPath: sleepAtFile) }   // stale: a missed wake
+    let dnc = DistributedNotificationCenter.default()
+    dnc.addObserver(forName: Notification.Name(lockNote + "Locked"), object: nil, queue: .main) { _ in
+        if debug { log("away: locked") }
+        lockNoted = true; awayBegin()
+    }
+    dnc.addObserver(forName: Notification.Name(lockNote + "Unlocked"), object: nil, queue: .main) { _ in
+        if debug { log("away: unlocked") }
+        lockNoted = false; awayEnd()
+    }
 }
 
 let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
@@ -1458,7 +1540,7 @@ func dispatch(_ env: [String: String]) {
         case "call": callMode = env["ON"] == "1"; updateBadges(force: true)
         case "focus": focusChanged()   // focus.sh start / extend / stop
         case "power": cachedProfile = nil; scheduleBadges(); scheduleRift(); scheduleSqueeze(after: 0.6)
-        case "reload": cachedProfile = nil; loadRoutes(); loadColors(); attachItems(); scheduleRift(); focusChanged()
+        case "reload": cachedProfile = nil; loadRoutes(); loadColors(); loadAwayMin(); attachItems(); scheduleRift(); focusChanged()
             scheduleSqueeze(after: 0.6)
         case "squeeze": scheduleSqueeze(after: 0.6)   // a plugin widened an item (held pill, …)
         case "app": appAction(env)   // front_app.sh: Hide / Quit rows
@@ -1517,8 +1599,11 @@ func dispatch(_ env: [String: String]) {
         refreshDisplays()
         if displayIds != before || settling { beginSettle() }
         scheduleRift(); scheduleSqueeze(after: 0.3)   // also every active-display change
+    case "system_will_sleep" where name == "barsd.events":
+        awayBegin()
     case "system_woke" where name == "barsd.events":
         focusChanged(redraw: false); updateClock(); updateBadges(force: true); scheduleRift()
+        if !screenLocked() { awayEnd() }   // still locked: the unlock ends the away period
     case "forced" where name == "barsd.events":
         updateClock(); updateBadges(force: true); scheduleRift()
     default:
@@ -1561,6 +1646,7 @@ for line in (readFile("\(stateDir)/seen.tsv") ?? "").split(separator: "\n") {
     let f = line.split(separator: "\t"); if f.count == 2, let t = Int(f[1]) { seen[String(f[0])] = t }
 }
 if let app = NSWorkspace.shared.frontmostApplication?.localizedName { frontApp(app) }
+startAwayWatch()   // before focusChanged: a block due while locked folds into the away card
 focusChanged(redraw: false); updateClock(); scheduleClock()
 updateBadges(force: true); scheduleBadges()
 squeezeStart()

@@ -57,21 +57,7 @@ status_row() {
 # or a focus block toast.sh holds each one (except a CI failure during focus, 05 D2).
 announce() {
   local events
-  events="$(jq -r --slurpfile old "$1" '
-    def short: split("/") | last;
-    def who: sub("-aderant$"; "") | sub("\\[bot\\]$"; "");
-    def ci: .commits.nodes[0].commit.statusCheckRollup.state // "NONE";
-    ($old[0].reviews.nodes | map(.url)) as $seen
-    | ($old[0].mine.nodes | map({key: .url, value: ci}) | from_entries) as $was
-    | (.reviews.nodes[] | select(.url as $u | $seen | index($u) | not)
-        | ["Review requested · \(.repository.nameWithOwner | short) #\(.number)",
-           "@\(.author.login | who) — \(.title)", .url]),
-      (.mine.nodes[] | ci as $now | $was[.url] as $before
-        | select($before != null and $before != $now and ($now == "FAILURE" or $now == "ERROR"
-                 or ($now == "SUCCESS" and $before != "SUCCESS")))
-        | [(if $now == "SUCCESS" then "CI passed" else "CI failed" end) + " · \(.repository.nameWithOwner | short) #\(.number)",
-           .title, .url])
-    | join("\u001f")' "$2" 2>/dev/null)"
+  events="$(gh_events "$1" "$2")"
   [ -n "$events" ] || return 0
   local title body url
   while IFS=$'\x1f' read -r title body url; do
