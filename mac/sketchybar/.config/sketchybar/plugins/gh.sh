@@ -54,7 +54,7 @@ status_row() {
 
 # announce <old> <new>: new review requests and CI state changes on your PRs
 # become a notification card (first event shown, "+N" for the rest; in a call or a focus
-# block each one is held).
+# block each one is posted singly: toast.sh holds it, except a CI failure during focus, 05 D2).
 announce() {
   local events
   events="$(jq -r --slurpfile old "$1" '
@@ -74,7 +74,7 @@ announce() {
     | join("\u001f")' "$2" 2>/dev/null)"
   [ -n "$events" ] || return 0
   local n title body url
-  if in_call || in_focus; then   # held one by one: the catch-up card / focus digest list them singly
+  if in_call || in_focus; then   # one by one: the catch-up card / focus digest list them singly
     while IFS=$'\x1f' read -r title body url; do
       "$HOME/.config/sketchybar/plugins/toast.sh" post "GitHub" "$title" "$body" "open $url" "GitHub Desktop"
     done <<< "$events"; return 0

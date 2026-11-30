@@ -18,8 +18,6 @@ source "$HOME/.config/sketchybar/plugins/lib.sh"
 handle_hover && exit 0
 FOCUS="$STATE_DIR/focus" DONE="$STATE_DIR/focus.done" PENDING="$STATE_DIR/focus.digest_pending"
 PLUGINS="$HOME/.config/sketchybar/plugins" MAX=16 SHOW=60
-FOCUS_VIP=()
-[ -f "$HOME/.config/sketchybar/focus_rules.sh" ] && source "$HOME/.config/sketchybar/focus_rules.sh"
 
 start="" end="" src="" ROWS=() HN=0
 [ -f "$FOCUS" ] && IFS=$'\t' read -r start end src < "$FOCUS"
@@ -38,7 +36,7 @@ hm() {
 }
 
 menu() {
-  local t n held vip v
+  local t n held vip v apps b i l
   if running; then
     hm t "$end"
     printf '󰓾\tFocus · %dm left · until %s\t\th\n' $(( (end - now + 59) / 60 )) "$t"
@@ -53,12 +51,20 @@ menu() {
       printf '󰔛\t%d min   until %s\t%s start %d\tr\n' $n "$t" "$PLUGINS/focus.sh" $n
     done
   fi
+  # exactly what toast.sh lets through (focus_rules.sh); the Join card isn't a toast (packet 01)
   printf '\tSTILL GETS THROUGH\t\ts\n'
   printf '󰃰\tMeetings: the Join card, a minute before\t\tg\n'
-  printf '󰅖\tCI failures on your pull requests\t\tg\n'
-  for v in "${FOCUS_VIP[@]}"; do vip+="${vip:+, }$v"; done
-  [ -n "$vip" ] && printf '󰍡\tDirect messages from %s\t\tg\n' "$vip"
-  printf '󰖔\tSame rules when a macOS Focus is on\t\tm\n'
+  focus_rules
+  for i in "${!FOCUS_PASS_TITLE_PREFIXES[@]}"; do   # a label is "<icon> <text>"
+    l="${FOCUS_PASS_LABELS[i]}"; [ -n "$l" ] || l="󰅖 Toasts starting ${FOCUS_PASS_TITLE_PREFIXES[i]}"
+    printf '%s\t%s\t\tg\n' "${l%% *}" "${l#* }"
+  done
+  for v in "${FOCUS_VIP[@]}"; do [ -n "$v" ] && vip+="${vip:+, }$v"; done
+  if [ -n "$vip" ] && [ ${#FOCUS_VIP_APPS[@]} -gt 0 ]; then   # omitted while the list is empty
+    for b in "${FOCUS_VIP_APPS[@]}"; do apps+="${apps:+ or }$(app_name "$b")"; done
+    printf '󰍡\tDirect messages from %s in %s\t\tg\n' "$vip" "$apps"
+  fi
+  # phase 8 (macOS Focus sync) adds 󰖔 "Same rules when a macOS Focus is on" (m) once it's true
   printf '󰃭\tAgenda\tNAME=date SENDER=mouse.clicked %s\ta\n' "$PLUGINS/agenda.sh"
 }
 

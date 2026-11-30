@@ -227,6 +227,29 @@ in_focus() {
   FOCUS_START=$s
 }
 
+# focus_rules: load the break-through lists from focus_rules.sh (05 D2; all empty without it)
+focus_rules() {
+  FOCUS_VIP=() FOCUS_VIP_APPS=() FOCUS_VIP_TITLES=() FOCUS_PASS_TITLE_PREFIXES=() FOCUS_PASS_LABELS=()
+  [ -f "$HOME/.config/sketchybar/focus_rules.sh" ] && source "$HOME/.config/sketchybar/focus_rules.sh"
+}
+
+# focus_pass <title> [bundle-id]: this toast breaks through a focus block (after focus_rules):
+# a pass title prefix, or a VIP's DM (the app's DM title with the name, whole, or plus " · <subtitle>").
+focus_pass() {
+  local p i v t
+  for p in "${FOCUS_PASS_TITLE_PREFIXES[@]}"; do [ -n "$p" ] && [[ $1 == "$p"* ]] && return 0; done
+  [ -n "$2" ] || return 1
+  for i in "${!FOCUS_VIP_APPS[@]}"; do
+    [ "${FOCUS_VIP_APPS[i]}" = "$2" ] || continue
+    for v in "${FOCUS_VIP[@]}"; do
+      [ -n "$v" ] || continue
+      printf -v t "${FOCUS_VIP_TITLES[i]:-%s}" "$v"
+      [[ $1 == "$t" || $1 == "$t · "* ]] && return 0
+    done
+  done
+  return 1
+}
+
 # held_log <app> <title> <body> <click>: a toast held back during a call or a focus block
 # -> held.tsv (app⇥title⇥body⇥click⇥epoch, mode 600, oldest first; tabs/newlines become spaces).
 # Rows older than 48 h are pruned on write (only when the oldest one is that old).

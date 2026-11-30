@@ -2,13 +2,15 @@
 # New-notification toast: a pill in the bar plus a small card popup under it
 # (app, time, title, body, open action) for a few seconds. Sources:
 #   - notifications_update (sketchybar-notifications mirrors Notification Center)
-#   - `toast.sh post <app> <title> <body> <click> [icon-app]` (e.g. gh.sh)
+#   - `toast.sh post <app> <title> <body> <click> [icon-app] [bundle-id]` (e.g. gh.sh, 5 args)
 # The card only opens when no other popup is open (otherwise just the pill).
 # Call mode (lib.sh in_call): no card and no title, only "<app> · N new"; each toast goes to
 # held.tsv (held_log) for the catch-up card.
 # Focus block (lib.sh in_focus, packet 05): no card and no toast pill either; each toast goes
 # to held.tsv and the `held` pill counts them ("N held" since the block started). Focus wins
 # over a call for the pill; the catch-up card still lists them (it reads held.tsv by time).
+# Break-through (focus_rules.sh, lib.sh focus_pass): CI failures and VIP DMs get a normal card
+# during focus, checked per notification; in a call, call mode wins (held, the call pill only).
 # barsd hides both after SHOW seconds, pauses while hovered, 2s after leaving.
 # Click on the pill = recent notifications across apps.
 source "$HOME/.config/sketchybar/plugins/lib.sh"
@@ -37,16 +39,27 @@ held_pill() { # app [icon-app]: N = the app's held.tsv rows since the call start
   "$BAR_NOTIFY" arm ITEM=toast DELAY=$SHOW
 }
 
-quiet_pill() { # app [icon-app], after held_log: the focus `held` pill, else the call pill
-  if [ -n "$FOCUS_START" ]; then
-    sketchybar $(anim) --set held drawing=on label="$(held_count "$FOCUS_START") held"
-    "$BAR_NOTIFY" squeeze   # barsd re-checks the room (main.swift "Squeeze")
-  else held_pill "$@"; fi
+focus_pill() { # after held_log during focus: the `held` pill, N = held.tsv rows since the start
+  sketchybar $(anim) --set held drawing=on label="$(held_count "$FOCUS_START") held"
+  "$BAR_NOTIFY" squeeze   # barsd re-checks the room (main.swift "Squeeze")
 }
 
-post() { # app title body click [icon-app]
+# quiet <title> [bundle-id] -> QUIET: focus = held for the digest; call = held, call mode wins
+# even for a break-through (05 #36); empty = a normal card. FOCUS_START is set below (in_focus).
+quiet() {
+  QUIET=""
+  if [ -n "$FOCUS_START" ] && ! focus_pass "$1" "$2"; then QUIET=focus; elif in_call; then QUIET=call; fi
+}
+
+post() { # app title body click [icon-app] [bundle-id]
   local app="$1" title="$2" body="$3" click="$4" iapp="${5:-$1}" short
-  if in_focus || in_call; then held_log "$app" "$title" "$body" "$click"; quiet_pill "$app" "$iapp"; return; fi
+  quiet "$title" "$6"
+  if [ -n "$QUIET" ]; then
+    held_log "$app" "$title" "$body" "$click"
+    [ -n "$FOCUS_START" ] && focus_pill   # its count has this one too
+    [ "$QUIET" = call ] && held_pill "$app" "$iapp"
+    return
+  fi
   __icon_map "$iapp"
   short="$title"; [ ${#short} -gt 40 ] && short="${short:0:39}…"
   sketchybar $(anim) --set toast drawing=on icon="$icon_result" label="$app · $short"
@@ -85,6 +98,7 @@ case "$SENDER" in
   notifications_update|forced) ;;
   *) exit 0 ;;
 esac
+FOCUS_START=""; in_focus; focus_rules
 
 if [ "$SENDER" = post ] || [ "$1" = post ]; then
   shift; post "$@"; exit 0
@@ -103,14 +117,23 @@ echo "$when $key" > "$LAST"
 
 IFS=$'\x1f' read -r title subtitle body <<< "$(awk -F'\t' '{print $3 "\x1f" $4 "\x1f" $5}' <<< "$newest")"
 app="$(app_name "$b")"
-if in_focus || in_call; then   # hold every new one (oldest first), the pill names the newest's app
-  delivered | awk -F'\t' -v t="$last_when" '$2 > t { r[++n] = $1 "\x1f" $3 "\x1f" $4 "\x1f" $5 }
-                                            END { while (n) print r[n--] }' |
-    while IFS=$'\x1f' read -r nb nt ns nbody; do
-      na="$(app_name "$nb")"; held_log "$na" "${nt}${ns:+ · $ns}" "$nbody" "open -a \"$na\""
-    done
-  quiet_pill "$app"; exit 0
+if [ -n "$FOCUS_START" ] || in_call; then   # each new one, oldest first: held, or a break-through
+  pass=() held="" callapp=""                # (focus, no call) gets its card after the holding
+  while IFS=$'\x1f' read -r nb nt ns nbody; do
+    na="$(app_name "$nb")"; nt="${nt}${ns:+ · $ns}"
+    quiet "$nt" "$nb"
+    [ -n "$QUIET" ] || { pass+=("$na" "$nt" "$nbody" "$nb"); continue; }
+    held_log "$na" "$nt" "$nbody" "open -a \"$na\""; held=1
+    [ "$QUIET" = call ] && callapp="$na"   # the call pill names the newest one's app
+  done < <(delivered | awk -F'\t' -v t="$last_when" '$2 > t { r[++n] = $1 "\x1f" $3 "\x1f" $4 "\x1f" $5 }
+                                                     END { while (n) print r[n--] }')
+  [ -n "$held" ] && [ -n "$FOCUS_START" ] && focus_pill
+  [ -n "$callapp" ] && held_pill "$callapp"
+  for ((i = 0; i < ${#pass[@]}; i += 4)); do
+    post "${pass[i]}" "${pass[i+1]}" "${pass[i+2]}" "open -a \"${pass[i]}\"" "${pass[i]}" "${pass[i+3]}"
+  done
+  exit 0
 fi
 count="$(delivered | awk -F'\t' -v t="$last_when" '$2 > t' | wc -l | tr -d ' ')"
 [ "${count:-1}" -gt 1 ] && app="$app (+$((count - 1)))"
-post "$app" "${title}${subtitle:+ · $subtitle}" "$body" "open -a \"$(app_name "$b")\"" "$(app_name "$b")"
+post "$app" "${title}${subtitle:+ · $subtitle}" "$body" "open -a \"$(app_name "$b")\"" "$(app_name "$b")" "$b"
