@@ -185,9 +185,11 @@ func armPopup(_ item: String, after delay: Double) {
 
 // MARK: - Hover
 
-// Call mode (av.sh writes $STATE_DIR/call, then `bar_notify call ON=1|0`): badge pills turn grey (D6).
+// Call mode (av.sh writes $STATE_DIR/call, then `bar_notify call ON=1|0`): badge pills
+// and workspace marks turn grey (01 D6, 03 D1).
 var callMode = FileManager.default.fileExists(atPath: "\(stateDir)/call")   // main thread; survives reloads
-func badgeBase() -> String { c(callMode ? "BADGE_QUIET" : "BADGE_RED") }   // a badge's colour when not hovered
+func alert(_ normal: String, quiet: String = "BADGE_QUIET") -> String { c(callMode ? quiet : normal) }   // quiet in calls
+func badgeBase() -> String { alert("BADGE_RED") }   // a badge's colour when not hovered
 
 func hover(_ item: String, _ on: Bool) {
     if item.hasPrefix("badge.") && !item.contains(".row.") {
@@ -461,6 +463,7 @@ func mediaIdleCheck() {
 var seen: [String: Int] = [:]
 func frontApp(_ name: String) {
     guard !name.isEmpty else { return }
+    if ackBadges(where: { t, _ in t == name }) { renderCached() }   // 21: the app is frontmost
     sb(["--set", "front_app", "label=\(name)"])
     seen[name] = Int(Date().timeIntervalSince1970)
     writeFile("\(stateDir)/seen.tsv", seen.map { "\($0.key)\t\($0.value)" }.joined(separator: "\n") + "\n")
@@ -492,6 +495,7 @@ func updateBadges(force: Bool = false) {
     let sig = found.map { "\($0.0)|\($0.1)" }.joined(separator: ",")
     guard force || sig != lastBadges else { return }
     lastBadges = sig
+    setBadges(found)
     var cmd = anim()
     for i in 1...6 {
         if i <= found.count {
@@ -504,6 +508,7 @@ func updateBadges(force: Bool = false) {
         }
     }
     sb(cmd)
+    renderCached()   // workspace marks follow the badge set (and call mode, via force)
 }
 var badgeTimer: Timer?
 var badgeInterval = 0.0
@@ -516,6 +521,73 @@ func scheduleBadges() {
         updateBadges(); scheduleBadges()
     }
 }
+
+// MARK: - Workspace marks (21; packet 04's waiting-pane marker is another source)
+
+// A mark turns a workspace's number $RED (grey in call mode); applyRift colours
+// the number of every marked workspace that isn't focused. Sources add the
+// numbers they mark in wsMarks, which runs once per render. The quiet colour is
+// GREY, not BADGE_QUIET: that one is a pill fill and as text it disappears.
+func markColor() -> String { alert("RED", quiet: "GREY") }
+func wsMarks(_ ws: [[String: Any]]) -> Set<Int> { badgeMarks(ws) }
+
+// Badge source: N is marked while one of its windows belongs to an app with a
+// Dock badge whose value isn't acknowledged. Focusing N or bringing the app to
+// the front acknowledges the value; a new value unacknowledges it (a count
+// that only went down stays acknowledged). Keyed by bundle id, or by the Dock
+// title when the badge has none.
+var badgeList: [(title: String, label: String, bundle: String)] = []   // main thread, from updateBadges
+var badgeByBundle: [String: String] = [:], badgeByName: [String: String] = [:]
+let ackFile = "\(stateDir)/badge_ack.tsv"   // key⇥label; survives barsd restarts (every reload)
+var ack: [String: String] = {
+    var a: [String: String] = [:]
+    for l in (readFile(ackFile) ?? "").split(separator: "\n") {
+        let p = l.split(separator: "\t", maxSplits: 1)
+        if p.count == 2 { a[String(p[0])] = String(p[1]) }
+    }
+    return a
+}()
+func saveAck() { writeFile(ackFile, ack.map { "\($0.key)\t\($0.value)\n" }.joined()) }
+func setBadges(_ found: [(String, String, String)]) {
+    badgeList = found.map { ($0.0, $0.1, $0.2) }
+    badgeByBundle = [:]; badgeByName = [:]
+    for b in badgeList {
+        if b.bundle.isEmpty { badgeByName[b.title] = b.label } else { badgeByBundle[b.bundle] = b.label }
+    }
+    var next: [String: String] = [:]
+    for (k, a) in ack {
+        guard let cur = badgeByBundle[k] ?? badgeByName[k] else { continue }   // badge gone: forget
+        if let n = Int(cur), let m = Int(a), n < m { next[k] = cur } else { next[k] = a }
+    }
+    if next != ack { ack = next; saveAck() }
+}
+func badgeKey(_ win: [String: Any]) -> (key: String, label: String)? {
+    if let b = win["bundle_id"] as? String, let l = badgeByBundle[b] { return (b, l) }
+    if let a = win["app_name"] as? String, let l = badgeByName[a] { return (a, l) }
+    return nil
+}
+// Acknowledge every badge matching (title, key); true when something changed.
+func ackBadges(where match: (String, String) -> Bool) -> Bool {
+    var changed = false
+    for b in badgeList {
+        let k = b.bundle.isEmpty ? b.title : b.bundle
+        if match(b.title, k) && ack[k] != b.label { ack[k] = b.label; changed = true }
+    }
+    if changed { saveAck() }
+    return changed
+}
+func badgeMarks(_ ws: [[String: Any]]) -> Set<Int> {
+    guard !badgeList.isEmpty else { return [] }
+    let here = Set(ws.filter { $0["is_focused"] as? Bool == true }.flatMap(windows).compactMap { badgeKey($0)?.key })
+    if !here.isEmpty { _ = ackBadges { _, k in here.contains(k) } }
+    var marks = Set<Int>()
+    for w in ws where w["is_focused"] as? Bool != true {
+        if windows(w).contains(where: { badgeKey($0).map { ack[$0.key] != $0.label } ?? false }) { marks.insert(wsNumber(w)) }
+    }
+    return marks
+}
+// Re-render the workspaces from the last query (no rift-cli), e.g. when the badge set changes.
+func renderCached() { if !lastWs.isEmpty { applyRift(lastWs, lastMode) } }
 
 // MARK: - Rift workspaces + rift_state
 
@@ -606,6 +678,7 @@ func renderRift() {
 func applyRift(_ ws: [[String: Any]], _ mode: String) {
     var cmd = anim()
     var seenWs = Set<Int>()
+    let marks = wsMarks(ws)
     for w in ws {
         guard let index = w["index"] as? Int else { continue }
         let n = index + 1
@@ -631,7 +704,7 @@ func applyRift(_ ws: [[String: Any]], _ mode: String) {
         let draw = (count > 0 || focused || active) ? "on" : "off"
         let icons = apps.map(icon(for:)).joined(separator: " ")
         cmd += ["--set", "rift.ws.\(n)", "drawing=\(draw)", "display=\(disp)", "background.drawing=on",
-                "background.color=\(bg)", "icon.color=\(col)"]
+                "background.color=\(bg)", "icon.color=\(marks.contains(n) && !focused ? markColor() : col)"]
         cmd += icons.isEmpty ? ["label=", "label.drawing=off"]
                              : ["label=\(icons)", "label.drawing=on", "label.color=\(col)"]
     }
