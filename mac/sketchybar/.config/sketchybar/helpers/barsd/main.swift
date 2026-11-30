@@ -735,13 +735,14 @@ func applyRift(_ ws: [[String: Any]], _ mode: String) {
     for n in 1...9 where !seenWs.contains(n) { cmd += ["--set", "rift.ws.\(n)", "drawing=off"] }
 
     // rift_state: layout of the focused (or first visible) workspace, floating, mode
-    let f = ws.first { $0["is_focused"] as? Bool == true } ?? ws.first { $0["is_active"] as? Bool == true }
+    let f = shownWs(ws)
     let layout = f?["layout_mode"] as? String ?? "bsp"
     let floating = (f?["windows"] as? [[String: Any]] ?? []).first { $0["is_focused"] as? Bool == true }?["is_floating"] as? Bool ?? false
-    var sicon = ["bsp": "󰕰", "traditional": "󰕴", "scrolling": "󰯌"][layout] ?? (layout.contains("stack") ? "󰯋" : "󰕮")
+    var sicon = layoutIcon(layout)
     var slabel = layout, scol = c("WHITE")
     if floating { sicon = "󰖲"; slabel = "float" }
     if !mode.isEmpty && mode != "default" { slabel = mode; scol = c("ORANGE") }
+    if let o = layoutOverride, o.until > CFAbsoluteTimeGetCurrent() { sicon = layoutIcon(o.mode); slabel = o.mode }   // 24
     if settling { sicon = "󰍺"; slabel = "displays…"; scol = c("ORANGE") }
     cmd += ["--set", "rift_state", "icon=\(sicon)", "icon.color=\(scol)", "label=\(slabel)", "label.color=\(scol)"]
     sb(cmd)
@@ -893,12 +894,71 @@ func clickWorkspace(_ name: String, _ env: [String: String]) {
     case "right":
         guard !settling, let id = sendTarget() else { return }
         if lastWs.first(where: { windows($0).contains { winId($0) == id } }).map(wsNumber) == n { return }
-        let stay = env["MODIFIER"] == "alt" || NSEvent.modifierFlags.contains(.option)
-        if debug { log("send \(id.arg) -> \(n) \(stay ? "stay" : "follow") log=\(focusLog.map { "\($0.id?.idx ?? 0)" })") }
-        if stay { holdCursor(ms: 400) }
-        rift(["execute", "workspace", "move-window", "\(n - 1)", id.arg] + (stay ? [] : ["--follow"])) { flash(name) }
+        if debug { log("send log=\(focusLog.map { "\($0.id?.idx ?? 0)" })") }
+        sendWindow(id.arg, to: n, stay: optionHeld(env))
     default:
         break
+    }
+}
+func optionHeld(_ env: [String: String]) -> Bool { env["MODIFIER"] == "alt" || NSEvent.modifierFlags.contains(.option) }
+// Move window idx to workspace n and follow it, or stay with the pointer held
+// (Meta+Ctrl+N, like move-stay.sh); then flash n. Right-click and the
+// front-app popup's send rows (`bar_notify send WS= WIN=`) both land here.
+func sendWindow(_ idx: String, to n: Int, stay: Bool) {
+    if debug { log("send \(idx) -> \(n) \(stay ? "stay" : "follow")") }
+    if stay { holdCursor(ms: 400) }
+    rift(["execute", "workspace", "move-window", "\(n - 1)", idx] + (stay ? [] : ["--follow"])) { flash("rift.ws.\(n)") }
+}
+
+// MARK: - Layout island (24) and front-app actions (23)
+
+func shownWs(_ ws: [[String: Any]]) -> [String: Any]? {   // the focused workspace, else the first visible one
+    ws.first { $0["is_focused"] as? Bool == true } ?? ws.first { $0["is_active"] as? Bool == true }
+}
+func layoutIcon(_ l: String) -> String {
+    ["bsp": "󰕰", "traditional": "󰕴", "scrolling": "󰯌"][l] ?? (l.contains("stack") ? "󰯋" : "󰕮")
+}
+// Scroll on rift_state steps the shown workspace's layout through the popup's
+// order (no wrap), one step per 300 ms (events in between are dropped; no
+// fork). The new name shows for 1.5 s, over "float" too, and the next notch
+// steps on from it, since the query lags behind set-layout.
+let layoutOrder = ["bsp", "traditional", "scrolling", "master_stack"]
+var layoutStepAt = 0.0, layoutOverride: (mode: String, until: Double)?, layoutGen = 0   // main thread
+func scrollLayout(_ env: [String: String]) {
+    let now = CFAbsoluteTimeGetCurrent()
+    guard !settling, now - layoutStepAt >= 0.3, let d = Double(env["SCROLL_DELTA"] ?? ""), d != 0,
+          let f = shownWs(lastWs), let index = f["index"] as? Int else { return }
+    let cur = layoutOverride.flatMap { $0.until > now ? $0.mode : nil } ?? f["layout_mode"] as? String ?? ""
+    let i = layoutOrder.firstIndex(of: cur) ?? (d < 0 ? -1 : layoutOrder.count)   // stack/floating: enter at an end
+    let j = i + (d < 0 ? 1 : -1)   // SCROLL_DELTA < 0 (wheel down) -> next, as on the workspaces
+    if debug { log("layout scroll delta=\(d) \(cur) -> \(layoutOrder.indices.contains(j) ? layoutOrder[j] : "end")") }
+    guard layoutOrder.indices.contains(j) else { return }
+    layoutStepAt = now
+    let mode = layoutOrder[j]
+    layoutOverride = (mode, now + 1.5)
+    layoutGen += 1
+    let g = layoutGen
+    renderCached()
+    flash("rift_state")
+    rift(["execute", "workspace", "set-layout", mode, "--workspace-id", "\(index)"])
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        if layoutGen == g { layoutOverride = nil; renderCached() }
+    }
+}
+// Right-click on rift_state: balance (bsp/traditional only; a no-op elsewhere), then flash.
+func balanceLayout() {
+    guard !settling else { return }
+    rift(["execute", "layout", "balance"]) { flash("rift_state") }
+}
+// `bar_notify app ACTION=hide|quit PID=`: in-process, so no Automation prompt
+// (osascript + System Events would raise one). quit = a polite ⌘Q.
+func appAction(_ env: [String: String]) {
+    guard let pid = pid_t(env["PID"] ?? ""), pid > 1, let app = NSRunningApplication(processIdentifier: pid) else { return }
+    if debug { log("app \(env["ACTION"] ?? "-") \(pid) \(app.localizedName ?? "?")") }
+    switch env["ACTION"] {
+    case "hide": _ = app.hide()
+    case "quit": _ = app.terminate()
+    default: break
     }
 }
 
@@ -1045,6 +1105,11 @@ func dispatch(_ env: [String: String]) {
         case "call": callMode = env["ON"] == "1"; updateBadges(force: true)
         case "power": cachedProfile = nil; scheduleBadges(); scheduleRift()
         case "reload": cachedProfile = nil; loadRoutes(); loadColors(); attachItems(); scheduleRift(); updateBadges(force: true)
+        case "app": appAction(env)   // front_app.sh: Hide / Quit rows
+        case "send":   // front_app.sh: send rows (MODIFIER=alt = stay)
+            if !settling, let n = Int(env["WS"] ?? ""), (1...9).contains(n), let w = env["WIN"], Int(w) != nil {
+                sendWindow(w, to: n, stay: optionHeld(env))
+            }
         default: break
         }
         return
@@ -1072,10 +1137,14 @@ func dispatch(_ env: [String: String]) {
         clickWorkspace(name, env)
     case "mouse.clicked" where name.hasPrefix("rift.ws."):   // a peek row
         clickPeekRow(name)
+    case "mouse.clicked" where name == "rift_state" && env["BUTTON"] == "right":
+        balanceLayout()
     case "mouse.clicked":
         cancelPopupTimer(); spawnScript(name, env)
     case "mouse.scrolled" where name.hasPrefix("rift.ws.") && !name.contains(".row."):
         scrollWorkspace(name, env)
+    case "mouse.scrolled" where name == "rift_state":
+        scrollLayout(env)
     case "mouse.scrolled" where name == "volume" || name == "media":
         scrollVolume(env)
     case "volume_change" where name == "volume":

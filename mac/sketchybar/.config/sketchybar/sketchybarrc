@@ -123,13 +123,18 @@ sketchybar --add item barsd.events left --set barsd.events drawing=off updates=o
 sketchybar --add item rift_state left \
            --set rift_state "${MAIN[@]}" icon=󰕰 label=bsp icon.padding_left=10 \
                  label.font="Hack Nerd Font:Bold:12.0" \
-           --subscribe rift_state "${popup_owner[@]}" \
+                 background.drawing=on background.color=0x00000000 \
+           --subscribe rift_state mouse.scrolled "${popup_owner[@]}" \
            --add item front_app left \
            --set front_app icon.drawing=off label.padding_left=8 label.padding_right=10 \
-           --subscribe front_app front_app_switched \
+           --subscribe front_app front_app_switched "${popup_owner[@]}" \
            --add bracket left_info rift_state front_app --set left_info "${island[@]}"
-route barsd.events; route rift_state rift_state.sh; route front_app
+# rift_state: barsd scrolls the layout and balances on right-click (flash =
+# a border on its clear background); left-click opens rift_state.sh's popup.
+# front_app: barsd sets the label; a click opens front_app.sh's window actions.
+route barsd.events; route rift_state rift_state.sh; route front_app front_app.sh
 add_rows rift_state 20 label.max_chars=72
+add_rows front_app 14 label.max_chars=72
 
 ##### Center: date + time | meeting + mic/cam #####
 sketchybar --add item date center \

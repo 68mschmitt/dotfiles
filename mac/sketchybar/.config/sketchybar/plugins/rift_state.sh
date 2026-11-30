@@ -4,7 +4,7 @@
 source "$HOME/.config/sketchybar/plugins/lib.sh"
 source "$HOME/.config/sketchybar/plugins/icon_map.sh"
 handle_hover && exit 0
-case "$SENDER" in mouse.clicked) mode=toggle ;; refresh) mode=keep ;; *) exit 0 ;; esac
+case "$SENDER" in mouse.clicked) [ "${BUTTON:-left}" = left ] || exit 0; mode=toggle ;; refresh) mode=keep ;; *) exit 0 ;; esac   # right = balance (barsd)
 ws="$(rift-cli query workspaces 2>/dev/null)"
 IFS=$'\x1f' read -r idx layout count <<< "$(jq -r '
   (map(select(.is_focused)) | first) // (map(select(.is_active)) | first)
