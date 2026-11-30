@@ -277,7 +277,7 @@ sketchybar --add item ai right \
            --subscribe ai system_woke "${popup_owner[@]}" \
            --add bracket ai_island ai --set ai_island "${island[@]}"
 route ai ai.sh
-add_rows ai 10 label.max_chars=72
+add_rows ai 14 label.max_chars=86
 
 # gh.stale (cloud-off, added first so it sits at the island's right end): shown by
 # gh.sh while gh_status is offline or gh.json is older than 3x the poll interval.
