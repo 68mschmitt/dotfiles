@@ -211,9 +211,22 @@ only manual step is authenticating (`/login`).
 Terminal multiplexer configuration:
 - `C-Space` prefix (instead of C-b)
 - Vi mode keybindings
-- Minimal status theme
+- Carbonfox theme with rounded status segments, automatic window icons, and dimmed inactive panes
 - Claude/OpenAI usage segments that render only when host auth is present
 - Image support for Neovim
+
+Use tmux 3.8+ and a Nerd Font for the pane controls and icons. Press
+`Ctrl+Space` then `a` to open the floating dashboard. Its tools start in the
+active pane's directory.
+
+| Dashboard key | Action |
+| --- | --- |
+| `t` / `e` | Open a floating shell or Neovim |
+| `g` | Open LazyGit, or show Git status and recent commits if unavailable |
+| `b` | Open btop |
+| `w` | Browse windows and panes |
+| `m` / `j` | Toggle the pane mark or bring the marked pane here from another window |
+| `q` | Close the dashboard |
 
 The OpenAI metric prefers a local **Codex CLI** ChatGPT login when Codex and
 Python 3 are installed. Run `codex login` and sign in to the same Plus/Pro account
