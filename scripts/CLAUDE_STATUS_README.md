@@ -1,243 +1,84 @@
-# Claude Code Usage in Tmux Status Bar
+# AI usage in tmux
 
-This setup displays your Claude Code usage metrics in your tmux status bar in real-time without getting rate limited.
+The Carbonfox bar shows **remaining** quota. A typical expanded reading:
 
-## What You'll See
-
-Your tmux status bar now displays:
-- **Session name** on the left (highlighted in blue)
-- **Window list** in the center with current window highlighted
-- **Claude usage + time** on the right:
-  - 📊 (30s) $403.96/$750 (54%) - displayed in amber when 50-79% used, red when 80%+
-  - The leading `(30s)` is the age of the cached value, i.e. how long ago the
-    metric was last refreshed:
-    - under a minute: seconds in 5-second steps - `0s`, `5s`, ... `55s`
-    - under an hour: whole minutes - `1m`, `2m`, ... `59m`
-    - an hour or more: hours and minutes - `1h00m`, `2h05m`
-  - Current time (HH:MM)
-
-Example status bar:
-```
-main  1: zsh  2: editor  3: build  | 📊 (30s) $403.96/$750 (54%) 14:32
+```text
+OpenAI 5h ●●●●○ 86% ↻3h42m │ 7d ●●●○○ 64% ↻2d13h  Claude credits ●●○○○ 48%
 ```
 
-When an OpenAI Codex credential is also present, that segment renders the same
-way next to the Claude one:
-```
-📊 (30s) $403.96/$750 (54%)  OpenAI (5s) 45% 2h15m 14:32
-```
+`5h` and `7d` are window lengths; `↻` counts down to a reset. Compact mode
+shows the lowest remaining percentage per provider. Cyan means at least 50%,
+violet below 50%, orange at 25%, pink at 10% and red at zero. Gray `~` values
+are last-known readings. `↻pending` means a reset passed but no new reading
+has confirmed the refill.
 
-Note the OpenAI segment can show two durations: the leading `(5s)` is cache age,
-while the trailing `2h15m` is time remaining until the quota window resets.
+## Controls
 
-## How It Works
-
-### Components
-
-1. **~/.claude/statusline-usage.sh** (existing)
-   - Fetches Claude usage from the API: `GET /api/oauth/usage`
-   - Implements intelligent rate limiting:
-     - Single-flight lock prevents concurrent requests
-     - Backs off 15 minutes after a 429 rate limit error
-     - Never fetches more than once per minute
-   - Caches results in `~/.claude/.usage-cache.json` with timestamps and cooldown state
-   - Runs as a background job from tmux
-
-2. **~/projects/dotfiles/scripts/tmux-claude-status.sh** (new)
-   - Reads the cached usage data from `~/.claude/.usage-cache.json`
-   - Renders the cache age (`.ts`) to the left of the metric, so a stale value
-     is visibly stale instead of silently old. Rounds down through seconds
-     (5-second steps), minutes, then hours+minutes. The age is omitted when the
-     cache has no usable timestamp.
-   - Extracts percentage and applies color coding:
-     - Dim (gray) for 0-49%
-     - Amber for 50-79%
-     - Red for 80%+
-   - Returns immediately (no blocking I/O)
-   - Called every 10 seconds by tmux (see status-interval)
-
-3. **~/projects/dotfiles/scripts/tmux-claude-refresh.sh** (new)
-   - Background refresh trigger, spawned detached on every status render
-   - Decides *whether* to fetch; `statusline-usage.sh` does the fetching
-   - Triggers a fetch when the cache is missing, has no text, or is older than
-     the configured refresh interval (default 120s - see Configuration below)
-   - Never fetches while a 429 cooldown is active
-
-4. **~/projects/dotfiles/tmux/.tmux.conf** (updated)
-   - Status bar configuration
-   - Calls tmux-claude-status.sh via tmux's command substitution
-   - Refreshes every 10 seconds
-
-### Rate Limiting Strategy
-
-The setup uses a **pull-on-display** model:
-
-1. **tmux status bar refresh** (every 10 seconds)
-   - Calls `tmux-claude-status.sh`
-   - Script reads cached data (instant, no API call)
-   - Returns immediately with current value
-
-2. **Background API refresh** (trigger scripts + statusline-usage.sh)
-   - API is polled at most once per **refresh interval** (default 120s,
-     configurable - see Configuration below)
-   - On 429 rate limit, backs off **15 minutes** (COOLDOWN_429=900), regardless
-     of the configured interval
-   - Single-flight lock prevents concurrent requests
-   - On any other failure (timeout, auth, 5xx) the cache is left untouched, so
-     the last known good value keeps rendering
-   - Only runs when cache is stale enough AND cooldown expired
-
-Result: You can view the status bar as much as you want (10s per redraw = instant,
-no network I/O), but the actual API is called at most once per refresh interval,
-with intelligent backoff.
-
-## Installation
-
-The scripts are already created and added to your dotfiles:
-
-```bash
-# Make sure they're executable
-chmod +x ~/projects/dotfiles/scripts/tmux-claude-status.sh
-chmod +x ~/projects/dotfiles/scripts/tmux-claude-refresh.sh
-
-# Reload your tmux config
-tmux source ~/.tmux.conf
-# or kill and restart tmux
-```
-
-If you're already running tmux, the status bar should appear immediately after reload.
-
-## Configuration
-
-### Refresh interval
-
-How often the usage APIs are polled. **Default: 120 seconds.**
-
-Set it persistently by copying the example config:
-
-```bash
-mkdir -p ~/.config/tmux-usage
-cp ~/projects/dotfiles/scripts/tmux-usage.conf.example ~/.config/tmux-usage/config
-$EDITOR ~/.config/tmux-usage/config
-```
-
-Config files are looked up in this order, and the first one found is used:
-
-1. `$TMUX_USAGE_CONFIG` (explicit path)
-2. `${XDG_CONFIG_HOME:-$HOME/.config}/tmux-usage/config`
-3. `~/projects/dotfiles/scripts/tmux-usage.conf` (version-controlled with the
-   scripts; not tracked by git unless you add it)
-
-Recognised settings, highest precedence first:
-
-| Setting | Effect |
+| Control | Action |
 | --- | --- |
-| `TMUX_USAGE_CLAUDE_REFRESH_SECONDS` | Claude interval only |
-| `TMUX_USAGE_OPENAI_REFRESH_SECONDS` | OpenAI interval only |
-| `TMUX_USAGE_REFRESH_SECONDS` | Both providers |
-| *(unset)* | Built-in default, 120s |
+| Click a usage segment, `Ctrl+Space u` or `Ctrl+Space a u` | Open the usage popup |
+| `Ctrl+Space U` | Cycle auto → compact → expanded for this tmux session |
+| `r` in the popup | Request a background refresh |
+| `h` | Switch between details and history |
+| `j` / `k` | Scroll a short popup |
+| `q` / `Esc` | Close |
 
-Environment variables always beat the config file, which makes one-off testing easy:
+Auto mode switches to compact below 125 columns. Even expanded mode
+falls back to compact when the full meters would crowd out the window list.
+The popup shows the last successful update, local reset times, and credit
+spend when available. Pacing compares percentage remaining with the share
+of window time remaining. Within five percentage points is **on pace**;
+above is **comfortable**, below is **heavy consumption**. This comparison
+requires a fresh reading and a known window length and reset.
 
-```bash
-TMUX_USAGE_REFRESH_SECONDS=300 ~/projects/dotfiles/scripts/tmux-claude-refresh.sh
-```
+## Setup
 
-Notes:
+Use tmux 3.8+, a Nerd Font, Python 3 with SQLite, Bash, jq and curl. The
+tmux config assumes a checkout at `~/projects/dotfiles`. After updating,
+reload with `tmux source-file ~/.tmux.conf`. Each provider is optional.
 
-- This is the **API poll interval**, not the status-line redraw interval. Redraw
-  cadence is `status-interval` in `.tmux.conf` (10s) and does no network I/O.
-- Non-numeric, zero, or negative values are ignored in favour of the 120s default,
-  so a typo cannot disable refresh or hammer the API.
-- A 429 backoff (15 minutes) always takes precedence over the interval.
-- Both endpoints are undocumented and rate-limit aggressively; lowering this
-  much below 60s is not recommended.
+- **OpenAI:** Run `codex login`. The [Codex helper](tmux-openai-codex-usage.py)
+  reads subscription limits and shares its cache with [Waybar](WAYBAR_OPENAI_README.md).
+  See the [main README](../README.md#tmux) for legacy login and cache overrides.
+- **Claude:** Use `/login` in Claude Code. The [client](../claude/.claude/statusline-usage.sh)
+  checks the default macOS Keychain entry, then the file at
+  `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json`. A custom directory
+  uses its own file. The adjacent `.usage-cache.json` holds usage, not tokens.
+  Claude spend is converted to credits left. When credits aren't available,
+  the bar uses any reported five-hour and seven-day subscription windows.
 
-### Status bar appearance
+An absent login hides its segment. After `login required`, sign in again
+and press `r` in the popup. Standalone `tmux-openai-status.sh` and
+`tmux-claude-status.sh` print plain readings with cache age for diagnostics.
 
-To customize the status bar, edit `~/projects/dotfiles/tmux/.tmux.conf`:
+## Refresh, alerts and history
 
-```tmux
-# Change refresh interval (seconds) - lower = more responsive, but still rate-limited
-set -g status-interval 10
+The 10-second status redraw reads local caches. Separate background clients
+lock per provider, normally refresh every 120 seconds, and pause for 15
+minutes after HTTP 429. A manual check can run earlier but still respects
+the cooldown and a minimum spacing of 60 seconds or the configured interval,
+whichever is shorter. A failed attempt never advances the successful reading
+timestamp. A reading becomes stale after three refresh intervals (minimum
+five minutes), during a cooldown, or once a reset passes.
 
-# Change colors - use hex colors like #569cd6
-set -g status-bg '#1e1e1e'
-set -g status-fg '#e0e0e0'
+Copy [tmux-usage.conf.example](tmux-usage.conf.example) to
+`~/.config/tmux-usage/config` to change intervals or set `TMUX_USAGE_NOTIFY=0`
+to silence alerts. The first available config wins: `$TMUX_USAGE_CONFIG`,
+`$XDG_CONFIG_HOME/tmux-usage/config` (default above), then `scripts/tmux-usage.conf`.
+Environment variables override the file.
 
-# Add/remove status line components
-set -g status-right "#[fg=#e0e0e0]#($HOME/projects/dotfiles/scripts/tmux-claude-status.sh) #[fg=#858585]%H:%M"
-```
+While the tmux bar is visible, each fresh reading is recorded once in
+`${XDG_STATE_HOME:-$HOME/.local/state}/tmux-usage/history.sqlite3`. The first
+reading establishes a baseline. Drops through 25%, 10%, 5% and zero trigger
+temporary messages once per threshold per cycle. A jump across several
+thresholds gives one message. For credits without a reset time, a rise of
+at least 25 percentage points starts a new cycle.
 
-## Troubleshooting
+The local database keeps 30 days of timestamps, meter labels, percentages,
+reset times and low-water marks. Charts average remaining quota per time
+bucket; dots mark gaps. “Pts used” sums observed drops in each cycle's
+low-water mark, excluding refills. It can exceed 100 across several cycles.
+No usage is estimated for missed resets. Delete the database to clear local
+history and start new alert baselines.
 
-### "loading..." is stuck
-
-The cache file doesn't exist yet. Run:
-```bash
-~/.claude/statusline-usage.sh
-```
-
-This will fetch your usage and create the cache.
-
-### Getting rate limited (429 errors)
-
-The system is designed to prevent this, but if it happens:
-1. The script will automatically back off 15 minutes
-2. You'll see the last cached value during the cooldown
-3. The ~/ should automatically recover after 15 minutes
-
-To manually check for rate limit status:
-```bash
-cat ~/.claude/.usage-cache.json | jq .
-# If cooldownUntil > current_timestamp, you're in backoff
-# Once cooldownUntil passes, fetches resume
-```
-
-### Scripts not running
-
-Check if the scripts are executable:
-```bash
-ls -la ~/projects/dotfiles/scripts/tmux-claude-*.sh
-```
-
-Should show `rwxr-xr-x`. If not:
-```bash
-chmod +x ~/projects/dotfiles/scripts/tmux-claude-*.sh
-```
-
-### Usage not updating
-
-Check the cache:
-```bash
-cat ~/.claude/.usage-cache.json | jq .
-```
-
-Check the API response directly (if you want):
-```bash
-token=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null | jq -r '.claudeAiOauth.accessToken')
-curl -s https://api.anthropic.com/api/oauth/usage \
-  -H "Authorization: Bearer $token" \
-  -H "anthropic-beta: oauth-2025-04-20"
-```
-
-## Testing
-
-To test the status script directly:
-```bash
-bash ~/projects/dotfiles/scripts/tmux-claude-status.sh
-```
-
-To see what percentage triggers different colors, check the cache:
-```bash
-jq . ~/.claude/.usage-cache.json
-```
-
-## Related Files
-
-- `~/.tmux.conf` - Main tmux configuration (sourced by tmux on startup)
-- `~/projects/dotfiles/tmux/.tmux.conf` - Your dotfiles version (stow-managed)
-- `~/.claude/.usage-cache.json` - Live cache of usage data
-- `~/.claude/statusline-usage.sh` - API client with rate limiting
-- `~/projects/dotfiles/scripts/tmux-claude-status.sh` - Tmux display formatter
-- `~/projects/dotfiles/scripts/tmux-claude-refresh.sh` - Background refresh helper (optional)
+Offline tests: `python3 -m unittest discover -s scripts/tests`.

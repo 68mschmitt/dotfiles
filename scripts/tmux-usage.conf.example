@@ -1,4 +1,4 @@
-# tmux AI usage: refresh interval configuration
+# tmux AI usage: refresh and notification settings
 #
 # Copy this file to one of the following locations (checked in this order) and
 # uncomment what you need. It is sourced as a shell fragment.
@@ -19,10 +19,13 @@
 #TMUX_USAGE_CLAUDE_REFRESH_SECONDS=120
 #TMUX_USAGE_OPENAI_REFRESH_SECONDS=120
 #
+# Set to 0 to silence tmux messages at 25%, 10%, 5% and 0% remaining.
+#TMUX_USAGE_NOTIFY=1
+#
 # Notes:
 #   - This is the API poll interval, not the status-line redraw interval. The
 #     redraw cadence is `set -g status-interval` in tmux.conf (currently 10s)
 #     and never performs network I/O.
-#   - Both usage endpoints are undocumented and rate-limit hard. After a 429
-#     both providers freeze fetching for 15 minutes regardless of this setting.
+#   - After a 429 the affected provider pauses for 15 minutes, including
+#     manual refresh requests. Manual checks also respect the retry minimum.
 #   - Non-numeric or non-positive values are ignored in favour of the default.

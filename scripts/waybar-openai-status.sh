@@ -4,11 +4,6 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# Waybar doesn't inherit .zshrc's PATH. Use this host's managed Node toolchain
-# when Codex isn't otherwise visible, so we resolve the same cache as tmux.
-if ! command -v codex >/dev/null 2>&1 && [ -x "$HOME/.local/share/pi-node/current/bin/codex" ]; then
-  export PATH="$HOME/.local/share/pi-node/current/bin:$PATH"
-fi
 # shellcheck source=tmux-usage-lib.sh
 . "$SCRIPT_DIR/tmux-usage-lib.sh"
 
@@ -20,7 +15,7 @@ case "${1:-}" in
     exit 0
     ;;
   refresh)
-    "$SCRIPT_DIR/tmux-openai-refresh.sh" >/dev/null 2>&1
+    "$SCRIPT_DIR/tmux-openai-refresh.sh" --manual >/dev/null 2>&1
     pkill -RTMIN+8 -x waybar 2>/dev/null || true
     exit 0
     ;;

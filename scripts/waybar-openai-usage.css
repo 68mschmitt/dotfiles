@@ -9,6 +9,10 @@
   transition: background-color 180ms ease, color 180ms ease;
 }
 
+#custom-openai-usage.moderate {
+  color: @mauve;
+}
+
 #custom-openai-usage.low {
   color: @peach;
   background-color: alpha(@peach, 0.08);

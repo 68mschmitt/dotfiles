@@ -200,11 +200,10 @@ alone.
 | `agents/` — subagent definitions | `cache/`, `*-cache.json`, `policy-limits.json` — caches |
 | `commands/` — custom slash commands | `remote-settings.json`, `settings.local.json` — server/per-machine |
 
-`statusline-usage.sh` pulls the OAuth token from the macOS keychain
-(`Claude Code-credentials`) on each fetch, so no credentials live in the repo,
-but the credits segment of the statusline is macOS-only. After cloning, run
-`./stow-dots.sh` and `claude` will pick up the settings on next launch — the
-only manual step is authenticating (`/login`).
+`statusline-usage.sh` uses Claude Code's existing login from the macOS Keychain
+or the local `.credentials.json` on Linux and macOS. Run `./stow-dots.sh`
+and authenticate in `claude` with `/login`. The tmux integration calls the
+tracked helper directly, including on hosts where Claude isn't stowed.
 
 ### Tmux
 
@@ -224,9 +223,16 @@ active pane's directory.
 | `t` / `e` | Open a floating shell or Neovim |
 | `g` | Open LazyGit, or show Git status and recent commits if unavailable |
 | `b` | Open btop |
+| `u` | Show AI usage, pacing, reset times and history |
 | `w` | Browse windows and panes |
 | `m` / `j` | Toggle the pane mark or bring the marked pane here from another window |
 | `q` | Close the dashboard |
+
+**AI usage:** Click the meters or press `Ctrl+Space` then `u`. Inside the
+popup, `r` requests a refresh, `h` toggles 24-hour, 7-day and 30-day history,
+and `q` closes it. `Ctrl+Space` then `U` cycles automatic, compact and expanded
+layouts. Both providers show **percent remaining**; `~` marks cached readings
+awaiting confirmation. See [usage setup and alert settings](scripts/CLAUDE_STATUS_README.md).
 
 The OpenAI metric prefers a local **Codex CLI** ChatGPT login when Codex and
 Python 3 are installed. Run `codex login` and sign in to the same Plus/Pro account

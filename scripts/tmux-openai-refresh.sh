@@ -67,7 +67,7 @@ if [ "$has_meters" = "1" ] && {
   reset_passed=1
 fi
 
-if [ "$has_meters" = "1" ] && [ "$reset_passed" = "0" ] && [ "$age" -lt "$REFRESH_MS" ]; then
+if [ "${1:-}" != --manual ] && [ "$has_meters" = "1" ] && [ "$reset_passed" = "0" ] && [ "$age" -lt "$REFRESH_MS" ]; then
   exit 0
 fi
 if [ $((now_ms - last_attempt)) -lt "$MIN_INTERVAL_MS" ]; then

@@ -1,31 +1,29 @@
 #!/usr/bin/env bash
-# Combined tmux AI usage status: render Claude and/or OpenAI segments when the
-# corresponding host-local auth exists. A trailing space is emitted only when at
-# least one segment is present, so tmux time formatting stays clean.
-
+# Resolve authenticated providers once. Only cache paths and refresh intervals
+# go to the renderer; the clients do their own throttled network I/O.
 set -uo pipefail
-
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-out=""
+. "$SCRIPT_DIR/tmux-usage-lib.sh"
+tmux_usage_load_config
+only=""
+if [ "${1:-}" = plain ]; then only="${2:-}"; fi
 
-append_segment() {
-  local segment="${1:-}"
-  [ -n "$segment" ] || return 0
-  if [ -n "$out" ]; then
-    out="$out  $segment"
-  else
-    out="$segment"
-  fi
+refresh() {
+  (nohup "$SCRIPT_DIR/tmux-$1-refresh.sh" </dev/null >/dev/null 2>&1 &) >/dev/null 2>&1
 }
 
-if [ -x "$SCRIPT_DIR/tmux-claude-status.sh" ]; then
-  append_segment "$("$SCRIPT_DIR/tmux-claude-status.sh" 2>/dev/null || true)"
+export TMUX_USAGE_OPENAI_CACHE="" TMUX_USAGE_CLAUDE_CACHE="" TMUX_USAGE_NOTIFY
+if [ "$only" != claude ] && tmux_usage_has_openai_auth; then
+  export TMUX_USAGE_OPENAI_CACHE="$(tmux_usage_openai_cache_path)"
+  export TMUX_USAGE_OPENAI_SECONDS="$(tmux_usage_refresh_seconds openai)"
+  refresh openai
 fi
-if [ -x "$SCRIPT_DIR/tmux-openai-status.sh" ]; then
-  append_segment "$("$SCRIPT_DIR/tmux-openai-status.sh" 2>/dev/null || true)"
+if [ "$only" != openai ] && tmux_usage_has_claude_auth; then
+  export TMUX_USAGE_CLAUDE_CACHE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.usage-cache.json"
+  export TMUX_USAGE_CLAUDE_SECONDS="$(tmux_usage_refresh_seconds claude)"
+  refresh claude
 fi
-
-if [ -n "$out" ]; then
-  printf '%s ' "$out"
+if [ -z "$TMUX_USAGE_OPENAI_CACHE$TMUX_USAGE_CLAUDE_CACHE" ] && [ "${1:-}" != dashboard ]; then
+  exit 0
 fi
-exit 0
+exec python3 "$SCRIPT_DIR/tmux_ai_usage.py" "$@"

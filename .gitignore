@@ -2,6 +2,7 @@
 # Secrets — never version-control credentials
 # ---------------------------------------------------------------------------
 **/auth.json
+**/.credentials.json
 **/.netrc
 *.pem
 *.key
@@ -87,6 +88,8 @@ claude/.claude/jobs/
 # Caches and rate-limit bookkeeping (regenerated on demand)
 claude/.claude/cache/
 claude/.claude/.usage-cache.json
+claude/.claude/.usage-cache.json.*
+claude/.claude/.usage-cache.lock/
 claude/.claude/.last-cleanup
 claude/.claude/stats-cache.json
 claude/.claude/policy-limits.json
@@ -100,6 +103,7 @@ claude/.claude/settings.local.json
 # OS cruft
 # ---------------------------------------------------------------------------
 .DS_Store
+__pycache__/
 
 # ---------------------------------------------------------------------------
 # Neovim

@@ -69,7 +69,7 @@ class OpenAIUsageTests(unittest.TestCase):
         self.fixture = self.home / "response.json"
         self.env = {
             key: value for key, value in os.environ.items()
-            if not key.startswith(("OPENAI_", "OPENCODE_", "PI_", "CODEX_", "XDG_"))
+            if not key.startswith(("OPENAI_", "OPENCODE_", "PI_", "CODEX_", "XDG_", "TMUX_USAGE_"))
         }
         self.env.update({
             "HOME": str(self.home),
@@ -89,9 +89,9 @@ class OpenAIUsageTests(unittest.TestCase):
     def respond(self, response):
         self.fixture.write_text(json.dumps(response))
 
-    def run_script(self, name):
+    def run_script(self, name, *args):
         result = subprocess.run(
-            ["bash", str(SCRIPTS / name)], env=self.env, capture_output=True,
+            ["bash", str(SCRIPTS / name), *args], env=self.env, capture_output=True,
             text=True, timeout=15, check=True,
         )
         self.assertEqual(result.stderr, "")
@@ -192,6 +192,16 @@ class OpenAIUsageTests(unittest.TestCase):
         self.write_cache({"primary": {"remainingPercent": 70}}, age=90)
         self.refresh()
         self.assertEqual(self.call_log(), [])
+
+    def test_manual_refresh_respects_minimum_and_cooldown(self):
+        meters = {"primary": {"remainingPercent": 70}}
+        self.write_cache(meters, age=90)
+        self.run_script("tmux-openai-refresh.sh", "--manual")
+        self.assertEqual(self.call_log().count("account/rateLimits/read"), 1)
+        self.run_script("tmux-openai-refresh.sh", "--manual")
+        self.write_cache(meters, age=900, cooldownUntil=int(time.time() + 500) * 1000)
+        self.run_script("tmux-openai-refresh.sh", "--manual")
+        self.assertEqual(self.call_log().count("account/rateLimits/read"), 1)
 
     def test_reset_passed_triggers_refresh_after_minimum_interval(self):
         self.write_cache({"primary": {

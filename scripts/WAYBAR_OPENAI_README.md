@@ -3,7 +3,8 @@
 A little robot with five fuel pips, percentage **remaining**, and the actual
 quota-window label. Designed for the Catppuccin Mocha Waybar.
 
-- Lavender normally, peach at ≤25%, rose at ≤10%; at zero the robot naps (`zZ`).
+- Lavender at ≥50%, mauve below 50%, peach at ≤25%, rose at ≤10%;
+  at zero the robot naps (`zZ`).
 - Compact mode follows the lowest remaining percentage when two windows exist.
 - Hover for every window, refill countdowns/local times, cache age, and a pacing
   hint comparing remaining quota with remaining time.
@@ -12,10 +13,11 @@ quota-window label. Designed for the Catppuccin Mocha Waybar.
 - Cached/expired readings are muted and prefixed with `~`; a reset never invents
   a full tank. Missing auth hides the widget; expired auth shows `login`.
 
-`waybar-openai-status.sh` uses the existing `tmux-usage-lib.sh` and
-`tmux-openai-refresh.sh`. Both bars share credentials, cache, refresh interval
-and single-flight lock. Python 3 renders JSON/Pango using only its standard
-library. Expanded mode is stored in `$XDG_CACHE_HOME/waybar/openai-detail`
+`waybar-openai-status.sh` uses `tmux-usage-lib.sh` and `tmux-openai-refresh.sh`.
+Both bars share the cache, refresh interval, single-flight lock and the
+`ai_usage.py` calculations for window labels, remaining percentages, pacing
+and freshness. Python 3 renders JSON/Pango using only its standard library.
+Expanded mode is stored in `$XDG_CACHE_HOME/waybar/openai-detail`
 (default `~/.cache/waybar/openai-detail`).
 The launcher also finds Codex in this host's `~/.local/share/pi-node/current/bin`
 when Waybar's desktop-session PATH doesn't include the interactive shell tools.
